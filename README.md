@@ -196,13 +196,28 @@ See [`docs/architecture.md`](docs/architecture.md) for full system design and de
 
 ## Edge-Cases
 
-# Input / File Handling 
+### Input / File Handling 
 - JPEG with wrong extension — file named .png but is actually a JPEG, or vice versa. Should validate by magic bytes not just extension.
 - Corrupted JPEG — Pillow will throw, needs graceful error message not a 500.
 - Extremely large file — no file size limit currently, could OOM the container or timeout gunicorn's 120s.
 - Empty file — 0 bytes uploaded, will crash Pillow.
 - Animated GIF or WebP disguised as JPEG — magic bytes check would catch this.
 - CMYK JPEG — some camera JPEGs are CMYK not RGB, Pillow converts but silently changes pixel values, hash would differ on re-verify
+
+### Signing Edge Cases
+
+- Same image signed twice — produces two different signatures (UUID, timestamp differ) — both valid but confusing. Not a bug, just worth knowing
+- Image already signed — signing a signed image overwrites the manifest silently. Should warn the user
+- Signing fails but file is partially written — the signed output exists but is corrupt. No cleanup currently
+- EXIF stripping — some tools strip all metadata including XMP on save. The manifest disappears silently. Should document this
+
+### Verification Edge Cases
+
+- Image re-saved by WhatsApp/Instagram/iMessage — these platforms recompress JPEGs, changing pixel data, always triggers TAMPERED. Expected behaviour but users won't understand why.
+- Screenshot of a signed image — pixels change, TAMPERED fires. Correct but surprising.
+- Unsigned image uploaded to verify — currently returns INVALID_SIGNATURE which is confusing. Should say NO MANIFEST FOUND as a distinct status.
+- Manifest JSON corrupted in XMP — partial exiftool write, returns a parse error not a clean status.
+- Wrong public key — returns INVALID_SIGNATURE, could be clearer — KEY MISMATCH.
 
 ## License
 
