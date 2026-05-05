@@ -194,6 +194,16 @@ See [`docs/architecture.md`](docs/architecture.md) for full system design and de
 
 ---
 
+## Edge-Cases
+
+# Input / File Handling 
+- JPEG with wrong extension — file named .png but is actually a JPEG, or vice versa. Should validate by magic bytes not just extension.
+- Corrupted JPEG — Pillow will throw, needs graceful error message not a 500.
+- Extremely large file — no file size limit currently, could OOM the container or timeout gunicorn's 120s.
+- Empty file — 0 bytes uploaded, will crash Pillow.
+- Animated GIF or WebP disguised as JPEG — magic bytes check would catch this.
+- CMYK JPEG — some camera JPEGs are CMYK not RGB, Pillow converts but silently changes pixel values, hash would differ on re-verify
+
 ## License
 
 MIT
