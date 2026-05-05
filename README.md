@@ -197,12 +197,12 @@ See [`docs/architecture.md`](docs/architecture.md) for full system design and de
 ## Edge-Cases
 
 ### Input / File Handling 
-- JPEG with wrong extension — file named .png but is actually a JPEG, or vice versa. Should validate by magic bytes not just extension.
-- Corrupted JPEG — Pillow will throw, needs graceful error message not a 500.
+#### - JPEG with wrong extension — file named .png but is actually a JPEG, or vice versa. Should validate by magic bytes not just extension.
+#### - Corrupted JPEG — Pillow will throw, needs graceful error message not a 500.
 - Extremely large file — no file size limit currently, could OOM the container or timeout gunicorn's 120s.
 - Empty file — 0 bytes uploaded, will crash Pillow.
 - Animated GIF or WebP disguised as JPEG — magic bytes check would catch this.
-- CMYK JPEG — some camera JPEGs are CMYK not RGB, Pillow converts but silently changes pixel values, hash would differ on re-verify
+#### - CMYK JPEG — some camera JPEGs are CMYK not RGB, Pillow converts but silently changes pixel values, hash would differ on re-verify
 
 ### Signing Edge Cases
 
@@ -215,9 +215,46 @@ See [`docs/architecture.md`](docs/architecture.md) for full system design and de
 
 - Image re-saved by WhatsApp/Instagram/iMessage — these platforms recompress JPEGs, changing pixel data, always triggers TAMPERED. Expected behaviour but users won't understand why.
 - Screenshot of a signed image — pixels change, TAMPERED fires. Correct but surprising.
-- Unsigned image uploaded to verify — currently returns INVALID_SIGNATURE which is confusing. Should say NO MANIFEST FOUND as a distinct status.
+#### - Unsigned image uploaded to verify — currently returns INVALID_SIGNATURE which is confusing. Should say NO MANIFEST FOUND as a distinct status.
 - Manifest JSON corrupted in XMP — partial exiftool write, returns a parse error not a clean status.
 - Wrong public key — returns INVALID_SIGNATURE, could be clearer — KEY MISMATCH.
+
+### Infrastructure
+
+#### - /tmp fills up — signed files accumulate in /tmp/castor_signed and never get cleaned up. On a busy server this fills the disk.
+- Concurrent sign requests — two users signing simultaneously, UUID prevents collision but worth confirming.
+- Container restart loses /tmp — signed files for download disappear, download link 404s.
+- gunicorn timeout on large images — 120s is generous but a 50MB RAW-converted JPEG could exceed it.
+
+### Security 
+
+- Private key readable inside container — anyone who gets a shell can read keys/private.pem. Should be mounted read-only.
+- No rate limiting — someone could hamme /sign to exhaust CPU or disk.
+
+## RoadMap For Upcoming Features
+
+### EXIF Authenticity Score 
+- read camera EXIF on upload, score it: camera make/ model present? GPS? Thumbnail? Shutter speed physically plausible? Show a trust score on the manifest panel. Flag missing EXIF as ⚠ No camera metadata — possible synthetic origin
+
+### DigitalSourceType Selector on Sign
+
+- Let the signer declare: Camera Capture/ Composite/ AI Generated. Embed in manifest. Verifier displays it prominently.
+
+### Manifest Diff On Temper
+
+- When tampered, show which region of the image changed (divide into a 3x3 grid, hash each tile, show which tiles differ). Right now its just says "tampered" with no indication of where.
+
+### Signed Image Gallery 
+
+- Remember recently signed images in the session so you can verify them without re-uploading.
+
+### QR code on signed imgae
+
+- Embed a QR in the corner of the signed JPEG that links to a verify URL. Anyone with a phone can scan and verify without the app.
+
+### Batch Sign 
+
+- Sign Multiple JPEGs at once, download as a zip.
 
 ## License
 
