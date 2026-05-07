@@ -13,7 +13,8 @@ app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret")
 
 UPLOAD_FOLDER = "/tmp/castor_uploads"
 SIGNED_FOLDER = "/tmp/castor_signed"
-ALLOWED_EXTENSIONS = {"jpg", "jpeg"}
+ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png"}
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20MB limit
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(SIGNED_FOLDER, exist_ok=True)
@@ -38,8 +39,6 @@ HTML = """<!DOCTYPE html>
 :root{
   --bg:#ffffff;
   --dark:#1c1c1c;
-  --darkgrey:#2a2a2a;
-  --darkgrey2:#222222;
   --orange:#e8611a;
   --orange-d:#c44e10;
   --lgrey:#f0f0f0;
@@ -64,39 +63,18 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .split-bottom{bottom:0;transform:translateY(0)}
 .split-top.open{transform:translateY(-100%)}
 .split-bottom.open{transform:translateY(100%)}
-
 .title-wrap{
-  position:absolute;
-  bottom:50%;
-  left:50%;
-  transform:translateX(-50%);
-  padding-bottom:18px;
-  z-index:3;
-  text-align:center;
+  position:absolute;z-index:3;text-align:center;
   display:flex;flex-direction:column;align-items:center;gap:8px;
   cursor:pointer;user-select:none;
 }
 .app-title{
   font-family:var(--font-title);font-size:clamp(64px,12vw,120px);
   color:var(--bg);letter-spacing:.06em;line-height:1;transition:color .3s;
-  margin-bottom:0;
 }
 .title-wrap:hover .app-title{color:var(--orange)}
-.app-sub{font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.5);font-weight:300;display:none}
-.click-hint{margin-top:16px;font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:rgba(255,255,255,.3);animation:pulse 2s ease-in-out infinite;display:none}
-.title-below{
-  position:absolute;
-  top:50%;
-  left:50%;
-  transform:translateX(-50%);
-  padding-top:18px;
-  z-index:3;
-  text-align:center;
-  display:flex;flex-direction:column;align-items:center;gap:8px;
-  pointer-events:none;
-}
-.title-below .app-sub{display:block}
-.title-below .click-hint{display:block}
+.app-sub{font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.5);font-weight:300}
+.click-hint{margin-top:16px;font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:rgba(255,255,255,.3);animation:pulse 2s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:.3}50%{opacity:.7}}
 .ripple{
   position:absolute;border-radius:50%;background:rgba(232,97,26,.25);
@@ -116,112 +94,39 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .p2-sub{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mgrey);margin-top:4px;text-align:center}
 .hex-row{display:flex;gap:60px;align-items:center}
 .hex-btn{display:flex;flex-direction:column;align-items:center;gap:16px;cursor:pointer}
-
-.hex-shape{
-  width:clamp(140px,27.5vw,260px);
-  height:calc(clamp(140px,27.5vw,260px) * 1.15);
-  position:relative;
-  transition:transform .25s cubic-bezier(.34,1.56,.64,1);
-}
-.hex-btn:hover .hex-shape{transform:scale(1.06)}
+.hex-shape{width:120px;height:138px;position:relative;transition:transform .25s cubic-bezier(.34,1.56,.64,1)}
+.hex-btn:hover .hex-shape{transform:scale(1.08)}
 .hex-shape svg{width:100%;height:100%}
-.hex-label{font-family:var(--font-title);font-size:clamp(24px,3.5vw,36px);letter-spacing:.1em;color:var(--dark);transition:color .2s}
+.hex-label{font-family:var(--font-title);font-size:28px;letter-spacing:.1em;color:var(--dark);transition:color .2s}
 .hex-btn:hover .hex-label{color:var(--orange)}
 .hex-desc{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mgrey);margin-top:-8px}
 
 /* ── BACK BTN ── */
 .back-btn{
-  font-size:13px;letter-spacing:.12em;text-transform:uppercase;
+  font-size:11px;letter-spacing:.15em;text-transform:uppercase;
   color:var(--mgrey);cursor:pointer;border:none;background:none;
   font-family:var(--font-body);display:flex;align-items:center;gap:6px;transition:color .2s;
 }
 .back-btn:hover{color:var(--orange)}
 
-/* ── PAGE 3 SHARED ── */
-#p3a,#p3b{flex-direction:column;background:var(--darkgrey)}
+/* ── PAGE 3 ── */
+#p3a,#p3b{flex-direction:column;background:var(--bg)}
 .p3-header{
-  padding:20px 32px;border-bottom:1px solid rgba(255,255,255,.08);
+  padding:20px 32px;border-bottom:1px solid var(--lgrey);
   display:flex;align-items:center;gap:16px;flex-shrink:0;
-  background:var(--darkgrey);
 }
-.p3-mode{font-family:var(--font-title);font-size:32px;letter-spacing:.06em}
-.p3-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
-.p3-hint{font-size:11px;letter-spacing:.12em;text-transform:uppercase;margin-left:auto}
-.p3-body{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:rgba(255,255,255,.06);overflow:hidden}
-.p3-col{padding:32px;display:flex;flex-direction:column;gap:20px;overflow-y:auto}
+.p3-mode{font-family:var(--font-title);font-size:32px;letter-spacing:.06em;color:var(--dark)}
+.p3-dot{width:8px;height:8px;border-radius:50%;background:var(--orange);flex-shrink:0}
+.p3-hint{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mgrey);margin-left:auto}
+.p3-body{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--lgrey);overflow:hidden}
+.p3-col{background:var(--bg);padding:32px;display:flex;flex-direction:column;gap:20px;overflow-y:auto}
 .col-label{
-  font-size:10px;letter-spacing:.2em;text-transform:uppercase;
+  font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:var(--mgrey);
   display:flex;align-items:center;gap:8px;
 }
-.col-label::after{content:'';flex:1;height:1px}
+.col-label::after{content:'';flex:1;height:1px;background:var(--lgrey)}
 
-/* ── PAGE 3A  (SIGN): col-1 = dark, col-2 = white ── */
-#p3a .p3-col:first-child{background:var(--darkgrey2);}
-#p3a .p3-col:first-child .col-label{color:rgba(255,255,255,.35);}
-#p3a .p3-col:first-child .col-label::after{background:rgba(255,255,255,.1);}
-#p3a .p3-col:first-child .dz-text{color:rgba(255,255,255,.4);}
-#p3a .p3-col:first-child .dz-text strong{color:var(--orange);}
-#p3a .p3-col:first-child .dz-icon{border-color:rgba(255,255,255,.15);}
-#p3a .p3-col:first-child .dz-icon-inner{background:rgba(255,255,255,.08);}
-#p3a .p3-col:first-child .drop-zone{border-color:rgba(255,255,255,.15);}
-#p3a .p3-col:first-child .drop-zone:hover,#p3a .p3-col:first-child .drop-zone.over{border-color:var(--orange);background:rgba(232,97,26,.05);}
-#p3a .p3-col:first-child .dz-fname{color:rgba(255,255,255,.8);}
-#p3a .p3-col:first-child .img-preview{border-color:rgba(255,255,255,.12);}
-#p3a .p3-col:first-child .processing{color:rgba(255,255,255,.4);}
-#p3a .p3-col:first-child .spinner{border-color:rgba(255,255,255,.1);border-top-color:var(--orange);}
-
-#p3a .p3-col:last-child{background:#ffffff;}
-#p3a .p3-col:last-child .col-label{color:#aaa;}
-#p3a .p3-col:last-child .col-label::after{background:#e8e8e8;}
-#p3a .p3-col:last-child .info-label{color:#aaa;}
-#p3a .p3-col:last-child .info-value{color:#1c1c1c;}
-#p3a .p3-col:last-child .info-value.mono{color:#555;}
-#p3a .p3-col:last-child .ph-bar{background:#efefef;}
-
-#p3a .p3-mode{color:var(--orange);}
-#p3a .p3-dot{background:var(--orange);}
-#p3a .p3-hint{color:rgba(255,255,255,.3);}
-#p3a .back-btn{color:rgba(255,255,255,.4);}
-#p3a .back-btn:hover{color:var(--orange);}
-
-/* action btn in 3a dark col */
-#p3a .p3-col:first-child .action-btn{background:var(--orange);color:#fff;}
-#p3a .p3-col:first-child .action-btn:hover{background:var(--orange-d);}
-#p3a .p3-col:first-child .action-btn:disabled{background:rgba(255,255,255,.1);color:rgba(255,255,255,.25);}
-
-/* ── PAGE 3B  (VERIFY): col-1 = orange, col-2 = dark ── */
-#p3b .p3-col:first-child{background:var(--orange);}
-#p3b .p3-col:first-child .col-label{color:rgba(255,255,255,.5);}
-#p3b .p3-col:first-child .col-label::after{background:rgba(255,255,255,.2);}
-#p3b .p3-col:first-child .dz-text{color:rgba(255,255,255,.6);}
-#p3b .p3-col:first-child .dz-text strong{color:#fff;font-weight:600;}
-#p3b .p3-col:first-child .dz-icon{border-color:rgba(255,255,255,.35);}
-#p3b .p3-col:first-child .dz-icon-inner{background:rgba(255,255,255,.2);}
-#p3b .p3-col:first-child .drop-zone{border-color:rgba(255,255,255,.35);}
-#p3b .p3-col:first-child .drop-zone:hover,#p3b .p3-col:first-child .drop-zone.over{border-color:#fff;background:rgba(255,255,255,.08);}
-#p3b .p3-col:first-child .dz-fname{color:#fff;}
-#p3b .p3-col:first-child .img-preview{border-color:rgba(255,255,255,.25);}
-#p3b .p3-col:first-child .processing{color:rgba(255,255,255,.6);}
-#p3b .p3-col:first-child .spinner{border-color:rgba(255,255,255,.2);border-top-color:#fff;}
-#p3b .p3-col:first-child .action-btn{background:#fff;color:var(--orange-d);font-weight:600;}
-#p3b .p3-col:first-child .action-btn:hover{background:rgba(255,255,255,.88);}
-#p3b .p3-col:first-child .action-btn:disabled{background:rgba(255,255,255,.2);color:rgba(255,255,255,.4);}
-
-#p3b .p3-col:last-child{background:var(--darkgrey2);}
-#p3b .p3-col:last-child .col-label{color:rgba(255,255,255,.35);}
-#p3b .p3-col:last-child .col-label::after{background:rgba(255,255,255,.1);}
-#p3b .p3-col:last-child .info-label{color:rgba(255,255,255,.4);}
-#p3b .p3-col:last-child .info-value{color:rgba(255,255,255,.85);}
-#p3b .p3-col:last-child .info-value.mono{color:rgba(255,255,255,.55);}
-#p3b .p3-col:last-child .ph-bar{background:rgba(255,255,255,.07);}
-
-#p3b .p3-mode{color:#fff;}
-#p3b .p3-dot{background:#fff;}
-#p3b .p3-hint{color:rgba(255,255,255,.3);}
-#p3b .back-btn{color:rgba(255,255,255,.4);}
-#p3b .back-btn:hover{color:#fff;}
-
-/* drop zone (base) */
+/* drop zone */
 .drop-zone{
   flex:1;min-height:200px;border:1.5px dashed #ddd;border-radius:8px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -237,7 +142,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .dz-fname{font-size:12px;color:var(--dark);font-weight:500;text-align:center}
 .img-preview{width:100%;border-radius:6px;object-fit:contain;max-height:220px;border:1px solid var(--lgrey);display:none}
 
-/* action btn (base) */
+/* action btn */
 .action-btn{
   padding:14px;border:none;border-radius:6px;background:var(--dark);color:#fff;
   font-family:var(--font-body);font-size:13px;font-weight:500;
@@ -246,45 +151,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .action-btn:hover{background:var(--orange)}
 .action-btn:active{transform:scale(.98)}
 .action-btn:disabled{background:var(--lgrey);color:var(--mgrey);cursor:not-allowed}
-
-/* ── CAMERA BUTTON + ROW ── */
-.btn-row{display:flex;gap:8px;align-items:stretch}
-.btn-row .action-btn{flex:1}
-.cam-btn{
-  width:48px;height:48px;flex-shrink:0;border:none;border-radius:6px;
-  background:rgba(255,255,255,.1);cursor:pointer;display:flex;
-  align-items:center;justify-content:center;transition:background .2s,transform .1s;
-}
-.cam-btn:hover{background:var(--orange)}
-.cam-btn:active{transform:scale(.95)}
-.cam-btn svg{width:22px;height:22px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-
-/* ── CAMERA MODAL ── */
-#camModal{
-  position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:999;
-  display:none;flex-direction:column;align-items:center;justify-content:center;gap:20px;
-}
-#camModal.open{display:flex}
-#camVideo{
-  width:min(480px,90vw);aspect-ratio:1/1;object-fit:cover;
-  border-radius:10px;border:2px solid rgba(255,255,255,.15);background:#000;
-}
-.cam-modal-row{display:flex;gap:12px;align-items:center}
-.cam-snap-btn{
-  width:64px;height:64px;border-radius:50%;border:3px solid #fff;
-  background:var(--orange);cursor:pointer;transition:transform .15s,background .2s;
-  display:flex;align-items:center;justify-content:center;
-}
-.cam-snap-btn:hover{background:var(--orange-d);transform:scale(1.06)}
-.cam-snap-btn svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.cam-close-btn{
-  padding:10px 20px;border-radius:6px;border:1px solid rgba(255,255,255,.2);
-  background:transparent;color:rgba(255,255,255,.6);font-family:var(--font-body);
-  font-size:12px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:border-color .2s,color .2s;
-}
-.cam-close-btn:hover{border-color:rgba(255,255,255,.5);color:#fff}
-.cam-hint{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.3)}
-#camCanvas{display:none}
 
 /* info panel */
 .info-panel{display:flex;flex-direction:column;gap:12px}
@@ -326,8 +192,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   <div class="split-bottom" id="sb"></div>
   <div class="title-wrap" id="titleBtn">
     <div class="app-title">CASTOR</div>
-  </div>
-  <div class="title-below">
     <div class="app-sub">Cryptographic Image Provenance</div>
     <div class="click-hint">click to enter</div>
   </div>
@@ -335,7 +199,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 
 <!-- PAGE 2 -->
 <div class="page" id="p2">
-  <button class="back-btn" style="position:absolute;top:24px;left:24px" onclick="goTo('p1')">&#9664; back</button>
+  <button class="back-btn" style="position:absolute;top:24px;left:24px" onclick="goTo('p1')">&#8592; back</button>
   <div>
     <div class="p2-title">CASTOR</div>
     <div class="p2-sub">Choose an action</div>
@@ -371,7 +235,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 <!-- PAGE 3A: SIGN -->
 <div class="page" id="p3a" style="flex-direction:column">
   <div class="p3-header">
-    <button class="back-btn" onclick="goTo('p2')">&#9664;</button>
+    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
     <div class="p3-dot"></div>
     <div class="p3-mode">SIGN IMAGE</div>
     <div class="p3-hint">ECDSA P-256 &middot; SHA-256 &middot; XMP</div>
@@ -380,19 +244,14 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
     <div class="p3-col">
       <div class="col-label">Image Input</div>
       <div class="drop-zone" id="signZone">
-        <input type="file" id="signFile" accept=".jpg,.jpeg">
+        <input type="file" id="signFile" accept=".jpg,.jpeg,.png">
         <div class="dz-icon"><div class="dz-icon-inner"></div></div>
-        <div class="dz-text"><strong>Choose a JPEG</strong><br>or drag it here</div>
+        <div class="dz-text"><strong>Choose a JPEG or PNG</strong><br>or drag it here</div>
         <div class="dz-fname" id="signFname"></div>
       </div>
       <img class="img-preview" id="signPreview" alt="preview">
       <div class="processing" id="signProc"><div class="spinner"></div>Signing image...</div>
-      <div class="btn-row">
-        <button class="action-btn" id="signBtn" disabled onclick="doSign()">Sign &amp; Embed Manifest</button>
-        <button class="cam-btn" title="Capture from camera" onclick="openCamera()">
-          <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-        </button>
-      </div>
+      <button class="action-btn" id="signBtn" disabled onclick="doSign()">Sign &amp; Embed Manifest</button>
     </div>
     <div class="p3-col">
       <div class="col-label">Manifest Properties</div>
@@ -415,7 +274,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 <!-- PAGE 3B: VERIFY -->
 <div class="page" id="p3b" style="flex-direction:column">
   <div class="p3-header">
-    <button class="back-btn" onclick="goTo('p2')">&#9664;</button>
+    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
     <div class="p3-dot"></div>
     <div class="p3-mode">VERIFY IMAGE</div>
     <div class="p3-hint">Re-hash &middot; Compare &middot; Authenticate</div>
@@ -424,9 +283,9 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
     <div class="p3-col">
       <div class="col-label">Signed Image Input</div>
       <div class="drop-zone" id="verifyZone">
-        <input type="file" id="verifyFile" accept=".jpg,.jpeg">
+        <input type="file" id="verifyFile" accept=".jpg,.jpeg,.png">
         <div class="dz-icon"><div class="dz-icon-inner"></div></div>
-        <div class="dz-text"><strong>Choose a signed JPEG</strong><br>or drag it here</div>
+        <div class="dz-text"><strong>Choose a signed JPEG or PNG</strong><br>or drag it here</div>
         <div class="dz-fname" id="verifyFname"></div>
       </div>
       <img class="img-preview" id="verifyPreview" alt="preview">
@@ -449,19 +308,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
       </div>
       <div class="status-badge" id="verifyStatus"></div>
     </div>
-  </div>
-</div>
-
-<!-- CAMERA MODAL -->
-<div id="camModal">
-  <div class="cam-hint">Position your shot — square crop</div>
-  <video id="camVideo" autoplay playsinline muted></video>
-  <canvas id="camCanvas"></canvas>
-  <div class="cam-modal-row">
-    <button class="cam-close-btn" onclick="closeCamera()">Cancel</button>
-    <button class="cam-snap-btn" title="Capture" onclick="snapPhoto()">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="white" stroke="none"/></svg>
-    </button>
   </div>
 </div>
 
@@ -591,72 +437,6 @@ async function doVerify(){
   }
   btn.disabled=false;
 }
-
-/* ── CAMERA CAPTURE ── */
-let camStream = null;
-
-async function openCamera() {
-  const modal = document.getElementById('camModal');
-  const video = document.getElementById('camVideo');
-  modal.classList.add('open');
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 1280 } },
-      audio: false
-    });
-    video.srcObject = camStream;
-  } catch (err) {
-    closeCamera();
-    const status = document.getElementById('signStatus');
-    status.className = 'status-badge error show';
-    status.innerHTML = '<div class="sb-dot"></div>Camera access denied or unavailable';
-  }
-}
-
-function closeCamera() {
-  const modal = document.getElementById('camModal');
-  const video = document.getElementById('camVideo');
-  modal.classList.remove('open');
-  if (camStream) {
-    camStream.getTracks().forEach(t => t.stop());
-    camStream = null;
-  }
-  video.srcObject = null;
-}
-
-function snapPhoto() {
-  const video = document.getElementById('camVideo');
-  const canvas = document.getElementById('camCanvas');
-  // Square crop from center
-  const side = Math.min(video.videoWidth, video.videoHeight);
-  const sx = (video.videoWidth - side) / 2;
-  const sy = (video.videoHeight - side) / 2;
-  canvas.width = side;
-  canvas.height = side;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(video, sx, sy, side, side, 0, 0, side, side);
-  canvas.toBlob(blob => {
-    if (!blob) return;
-    const timestamp = Date.now();
-    const file = new File([blob], `capture_${timestamp}.jpg`, { type: 'image/jpeg' });
-    // Feed into the sign dropzone
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    const inp = document.getElementById('signFile');
-    inp.files = dt.files;
-    document.getElementById('signFname').textContent = file.name;
-    document.getElementById('signBtn').disabled = false;
-    const preview = document.getElementById('signPreview');
-    preview.src = URL.createObjectURL(file);
-    preview.style.display = 'block';
-    closeCamera();
-  }, 'image/jpeg', 0.92);
-}
-
-// Close modal on backdrop click
-document.getElementById('camModal').addEventListener('click', function(e) {
-  if (e.target === this) closeCamera();
-});
 </script>
 </body>
 </html>"""
@@ -673,7 +453,7 @@ def sign():
         return jsonify({"error": "No image uploaded"}), 400
     f = request.files["image"]
     if not f.filename or not allowed(f.filename):
-        return jsonify({"error": "Only JPEG files are supported"}), 400
+        return jsonify({"error": "Only JPEG and PNG files are supported"}), 400
 
     uid = uuid.uuid4().hex[:8]
     original_name = secure_filename(f.filename)
@@ -682,6 +462,7 @@ def sign():
 
     try:
         from src.pipeline import sign_and_embed
+        # Preserve original format — PNG stays PNG, JPEG stays JPEG
         base, ext = os.path.splitext(original_name)
         signed_name = f"{uid}_{base}_signed{ext}"
         signed_path = os.path.join(SIGNED_FOLDER, signed_name)
@@ -693,6 +474,8 @@ def sign():
             "timestamp":  manifest["timestamp"],
             "author":     manifest["author"],
         })
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     finally:
@@ -706,7 +489,7 @@ def verify():
         return jsonify({"error": "No image uploaded"}), 400
     f = request.files["image"]
     if not f.filename or not allowed(f.filename):
-        return jsonify({"error": "Only JPEG files are supported"}), 400
+        return jsonify({"error": "Only JPEG and PNG files are supported"}), 400
 
     uid = uuid.uuid4().hex[:8]
     upload_path = os.path.join(UPLOAD_FOLDER, f"{uid}_{secure_filename(f.filename)}")
@@ -728,6 +511,8 @@ def verify():
             payload["stored_hash"]  = details.get("stored_hash", "")
             payload["current_hash"] = details.get("current_hash", "")
         return jsonify(payload)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     finally:
