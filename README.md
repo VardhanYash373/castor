@@ -256,6 +256,18 @@ See [`docs/architecture.md`](docs/architecture.md) for full system design and de
 
 - Sign Multiple JPEGs at once, download as a zip.
 
+### Named Signers
+
+- Tie a key pair to identity (name, organisation, role). Manifest shows "Signed by: XYZ, The Hindu, Photojournalists, news orgs, courts, register their public keys. Verifier checks against registry.
+
+### REST API 
+
+- Expose /api/sign and /api/verify with API keys. Let news orgs, camera, and CMS platforms integrate directly
+
+### Camera SDK
+
+- Sign at capture time on Android/iOS. The moment the shutter fires, the image is signed before it ever leaves the device.
+
 ## License
 
 MIT
