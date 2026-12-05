@@ -1,7 +1,6 @@
-"""Tests for Stage 2 - manifest build and XMP embed/read."""
+import shutil
 
 import pytest
-import shutil
 from PIL import Image
 
 from src.manifest.builder import (
@@ -9,6 +8,8 @@ from src.manifest.builder import (
     manifest_to_json,
     manifest_from_json,
     update_ledger_info,
+    source_type_from_key,
+    source_type_label,
     DigitalSourceType,
 )
 
@@ -22,6 +23,9 @@ def manifest():
         pixel_hash=DUMMY_HASH,
         signature=DUMMY_SIG,
         image_path="samples/test.jpg",
+        tiles=["t"] * 9,
+        key_fingerprint="f" * 64,
+        exif={"score": 80, "grade": "High", "flags": []},
     )
 
 
@@ -34,15 +38,26 @@ def sample_jpeg(tmp_path):
 
 
 def test_manifest_has_required_fields(manifest):
-    assert manifest["schema"] == "chain-of-trust/v1"
+    assert manifest["schema"] == "chain-of-trust/v2"
     assert "id" in manifest
     assert "timestamp" in manifest
     assert manifest["integrity"]["pixelHash"] == DUMMY_HASH
+    assert len(manifest["integrity"]["tiles"]) == 9
     assert manifest["signature"]["value"] == DUMMY_SIG
+    assert manifest["signature"]["keyFingerprint"] == "f" * 64
+    assert manifest["exif"]["score"] == 80
 
 
 def test_manifest_default_source_type(manifest):
     assert manifest["image"]["digitalSourceType"] == DigitalSourceType.CAMERA_CAPTURE
+
+
+def test_source_type_keys_and_labels():
+    uri = source_type_from_key("ai_generated")
+    assert uri == DigitalSourceType.AI_GENERATED
+    assert source_type_label(uri) == "AI Generated"
+    with pytest.raises(ValueError):
+        source_type_from_key("nonsense")
 
 
 def test_manifest_ledger_initially_unanchored(manifest):
@@ -51,8 +66,7 @@ def test_manifest_ledger_initially_unanchored(manifest):
 
 
 def test_manifest_serialise_roundtrip(manifest):
-    json_str = manifest_to_json(manifest)
-    restored = manifest_from_json(json_str)
+    restored = manifest_from_json(manifest_to_json(manifest))
     assert restored["integrity"]["pixelHash"] == DUMMY_HASH
     assert restored["signature"]["value"] == DUMMY_SIG
 
@@ -70,8 +84,9 @@ def test_manifest_unique_ids():
     assert m1["id"] != m2["id"]
 
 
-exiftool_available = shutil.which("exiftool") is not None
-skip_no_exiftool = pytest.mark.skipif(not exiftool_available, reason="exiftool not installed")
+skip_no_exiftool = pytest.mark.skipif(
+    shutil.which("exiftool") is None, reason="exiftool not installed"
+)
 
 
 @skip_no_exiftool
@@ -82,7 +97,7 @@ def test_embed_and_read_manifest(sample_jpeg, manifest, tmp_path):
     recovered = read_manifest(out_path)
     assert recovered["integrity"]["pixelHash"] == DUMMY_HASH
     assert recovered["signature"]["value"] == DUMMY_SIG
-    assert recovered["schema"] == "chain-of-trust/v1"
+    assert recovered["schema"] == "chain-of-trust/v2"
 
 
 @skip_no_exiftool
@@ -101,6 +116,8 @@ def test_has_manifest_false_on_unsigned(sample_jpeg):
 
 @skip_no_exiftool
 def test_read_manifest_raises_on_unsigned(sample_jpeg):
-    from src.manifest.embed import read_manifest
+    from src.manifest.embed import read_manifest, ManifestNotFound
     with pytest.raises(ValueError, match="No manifest found"):
+        read_manifest(sample_jpeg)
+    with pytest.raises(ManifestNotFound):
         read_manifest(sample_jpeg)

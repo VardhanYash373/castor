@@ -1,10 +1,13 @@
-"""Stage 5 - Flask web UI: /sign and /verify endpoints."""
-
 import os
 import uuid
+
 from flask import Flask, request, jsonify, render_template_string, send_from_directory
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
+
+from src.crypto.formats import ImageError
+from src.manifest.builder import source_type_from_key, source_type_label
+from src.pipeline import sign_and_embed, verify_signed_image
 
 load_dotenv()
 
@@ -13,18 +16,13 @@ app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret")
 
 UPLOAD_FOLDER = "/tmp/castor_uploads"
 SIGNED_FOLDER = "/tmp/castor_signed"
-ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png"}
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20MB limit
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(SIGNED_FOLDER, exist_ok=True)
 
 PRIVATE_KEY = os.path.abspath("keys/private.pem")
 PUBLIC_KEY  = os.path.abspath("keys/public.pem")
-
-
-def allowed(filename: str) -> bool:
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
 HTML = """<!DOCTYPE html>
@@ -51,7 +49,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .page{position:absolute;inset:0;display:none;opacity:0;transition:opacity .4s}
 .page.active{display:flex;opacity:1}
 
-/* ── PAGE 1 ── */
 #p1{flex-direction:column;align-items:center;justify-content:center;background:var(--bg);overflow:hidden}
 .split-top,.split-bottom{
   position:absolute;left:0;width:100%;height:50%;
@@ -88,7 +85,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   background-size:40px 40px;opacity:.5;z-index:1;
 }
 
-/* ── PAGE 2 ── */
 #p2{flex-direction:column;align-items:center;justify-content:center;background:var(--bg);gap:48px}
 .p2-title{font-family:var(--font-title);font-size:48px;color:var(--dark);letter-spacing:.05em;text-align:center}
 .p2-sub{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mgrey);margin-top:4px;text-align:center}
@@ -101,7 +97,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .hex-btn:hover .hex-label{color:var(--orange)}
 .hex-desc{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mgrey);margin-top:-8px}
 
-/* ── BACK BTN ── */
 .back-btn{
   font-size:11px;letter-spacing:.15em;text-transform:uppercase;
   color:var(--mgrey);cursor:pointer;border:none;background:none;
@@ -109,7 +104,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 }
 .back-btn:hover{color:var(--orange)}
 
-/* ── PAGE 3 ── */
 #p3a,#p3b{flex-direction:column;background:var(--bg)}
 .p3-header{
   padding:20px 32px;border-bottom:1px solid var(--lgrey);
@@ -126,7 +120,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 }
 .col-label::after{content:'';flex:1;height:1px;background:var(--lgrey)}
 
-/* drop zone */
 .drop-zone{
   flex:1;min-height:200px;border:1.5px dashed #ddd;border-radius:8px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -142,7 +135,14 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .dz-fname{font-size:12px;color:var(--dark);font-weight:500;text-align:center}
 .img-preview{width:100%;border-radius:6px;object-fit:contain;max-height:220px;border:1px solid var(--lgrey);display:none}
 
-/* action btn */
+.field{display:flex;flex-direction:column;gap:6px}
+.field-label{font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--mgrey)}
+.select{
+  width:100%;padding:12px 14px;border-radius:6px;border:1px solid #ddd;background:var(--bg);
+  font-family:var(--font-body);font-size:13px;color:var(--dark);cursor:pointer;transition:border-color .2s;
+}
+.select:hover,.select:focus{border-color:var(--orange);outline:none}
+
 .action-btn{
   padding:14px;border:none;border-radius:6px;background:var(--dark);color:#fff;
   font-family:var(--font-body);font-size:13px;font-weight:500;
@@ -152,12 +152,13 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .action-btn:active{transform:scale(.98)}
 .action-btn:disabled{background:var(--lgrey);color:var(--mgrey);cursor:not-allowed}
 
-/* info panel */
 .info-panel{display:flex;flex-direction:column;gap:12px}
 .info-row{display:flex;flex-direction:column;gap:4px}
 .info-label{font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--mgrey)}
 .info-value{font-size:13px;color:var(--dark);word-break:break-all;line-height:1.5}
 .info-value.mono{font-family:monospace;font-size:11px;color:#555}
+.info-list{display:flex;flex-direction:column;gap:4px}
+.info-list div{font-size:12px;color:var(--orange-d);line-height:1.4}
 .info-placeholder{flex:1;display:flex;flex-direction:column;gap:10px;justify-content:center}
 .ph-bar{height:12px;background:var(--lgrey);border-radius:3px;animation:ph-pulse 1.5s ease-in-out infinite}
 .ph-bar:nth-child(2){width:70%}
@@ -165,7 +166,17 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .ph-bar:nth-child(4){width:60%}
 @keyframes ph-pulse{0%,100%{opacity:.4}50%{opacity:.8}}
 
-/* status */
+.src-badge{
+  display:inline-block;padding:4px 10px;border-radius:999px;border:1px solid var(--dark);
+  font-size:11px;letter-spacing:.1em;text-transform:uppercase;font-weight:500;color:var(--dark);
+}
+.src-badge.camera{background:var(--dark);color:#fff}
+.src-badge.ai{background:var(--orange);border-color:var(--orange);color:#fff}
+
+.tile-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;width:150px}
+.tile{aspect-ratio:1;border-radius:3px;background:var(--lgrey)}
+.tile.hit{background:#e74c3c}
+
 .status-badge{padding:12px 16px;border-radius:6px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:500;display:none}
 .status-badge.show{display:flex}
 .status-badge.valid{background:rgba(46,160,67,.08);border:1px solid rgba(46,160,67,.2);color:#1a7f37}
@@ -176,7 +187,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .tampered .sb-dot{background:#e74c3c}
 .error .sb-dot,.success .sb-dot{background:var(--orange)}
 
-/* processing */
 .processing{display:none;align-items:center;gap:10px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--mgrey)}
 .processing.show{display:flex}
 .spinner{width:14px;height:14px;border:2px solid var(--lgrey);border-top-color:var(--orange);border-radius:50%;animation:spin .7s linear infinite}
@@ -185,7 +195,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 </head>
 <body>
 
-<!-- PAGE 1 -->
 <div class="page active" id="p1">
   <div class="bg-grid"></div>
   <div class="split-top" id="st"></div>
@@ -197,7 +206,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   </div>
 </div>
 
-<!-- PAGE 2 -->
 <div class="page" id="p2">
   <button class="back-btn" style="position:absolute;top:24px;left:24px" onclick="goTo('p1')">&#8592; back</button>
   <div>
@@ -232,7 +240,6 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   </div>
 </div>
 
-<!-- PAGE 3A: SIGN -->
 <div class="page" id="p3a" style="flex-direction:column">
   <div class="p3-header">
     <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
@@ -244,12 +251,21 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
     <div class="p3-col">
       <div class="col-label">Image Input</div>
       <div class="drop-zone" id="signZone">
-        <input type="file" id="signFile" accept=".jpg,.jpeg,.png">
+        <input type="file" id="signFile" accept="image/*,.heic,.heif,.avif,.tif,.tiff">
         <div class="dz-icon"><div class="dz-icon-inner"></div></div>
-        <div class="dz-text"><strong>Choose a JPEG or PNG</strong><br>or drag it here</div>
+        <div class="dz-text"><strong>Choose an image</strong><br>any format &middot; or drag it here</div>
         <div class="dz-fname" id="signFname"></div>
       </div>
       <img class="img-preview" id="signPreview" alt="preview">
+      <div class="field">
+        <label class="field-label" for="signSource">Digital Source Type</label>
+        <select class="select" id="signSource">
+          <option value="camera_capture">Camera Capture</option>
+          <option value="digitised_from_film">Digitised from Film</option>
+          <option value="composite">Composite</option>
+          <option value="ai_generated">AI Generated</option>
+        </select>
+      </div>
       <div class="processing" id="signProc"><div class="spinner"></div>Signing image...</div>
       <button class="action-btn" id="signBtn" disabled onclick="doSign()">Sign &amp; Embed Manifest</button>
     </div>
@@ -259,19 +275,21 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
         <div class="ph-bar"></div><div class="ph-bar"></div><div class="ph-bar"></div><div class="ph-bar"></div>
       </div>
       <div class="info-panel" id="signInfo" style="display:none">
-        <div class="info-row"><div class="info-label">Schema</div><div class="info-value" id="si-schema">—</div></div>
-        <div class="info-row"><div class="info-label">Timestamp</div><div class="info-value" id="si-ts">—</div></div>
-        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="si-author">—</div></div>
+        <div class="info-row"><div class="info-label">Schema</div><div class="info-value" id="si-schema">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Timestamp</div><div class="info-value" id="si-ts">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="si-author">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Source Type</div><div class="info-value"><span class="src-badge" id="si-source">&mdash;</span></div></div>
+        <div class="info-row"><div class="info-label">EXIF Authenticity</div><div class="info-value" id="si-exif">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Algorithm</div><div class="info-value">ECDSA P-256 &middot; SHA-256</div></div>
-        <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="si-hash">—</div></div>
-        <div class="info-row"><div class="info-label">Ledger</div><div class="info-value" id="si-ledger">—</div></div>
+        <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="si-hash">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Ledger</div><div class="info-value" id="si-ledger">&mdash;</div></div>
+        <div class="info-row" id="si-notes-row" style="display:none"><div class="info-label">Notes</div><div class="info-list" id="si-notes"></div></div>
       </div>
       <div class="status-badge" id="signStatus"></div>
     </div>
   </div>
 </div>
 
-<!-- PAGE 3B: VERIFY -->
 <div class="page" id="p3b" style="flex-direction:column">
   <div class="p3-header">
     <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
@@ -283,9 +301,9 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
     <div class="p3-col">
       <div class="col-label">Signed Image Input</div>
       <div class="drop-zone" id="verifyZone">
-        <input type="file" id="verifyFile" accept=".jpg,.jpeg,.png">
+        <input type="file" id="verifyFile" accept="image/*,.heic,.heif,.avif,.tif,.tiff">
         <div class="dz-icon"><div class="dz-icon-inner"></div></div>
-        <div class="dz-text"><strong>Choose a signed JPEG or PNG</strong><br>or drag it here</div>
+        <div class="dz-text"><strong>Choose a signed image</strong><br>any format &middot; or drag it here</div>
         <div class="dz-fname" id="verifyFname"></div>
       </div>
       <img class="img-preview" id="verifyPreview" alt="preview">
@@ -298,13 +316,20 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
         <div class="ph-bar"></div><div class="ph-bar"></div><div class="ph-bar"></div><div class="ph-bar"></div>
       </div>
       <div class="info-panel" id="verifyInfo" style="display:none">
-        <div class="info-row"><div class="info-label">Status</div><div class="info-value" id="vi-status">—</div></div>
-        <div class="info-row"><div class="info-label">Signed At</div><div class="info-value" id="vi-ts">—</div></div>
-        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="vi-author">—</div></div>
-        <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="vi-hash">—</div></div>
+        <div class="info-row"><div class="info-label">Status</div><div class="info-value" id="vi-status">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Source Type</div><div class="info-value"><span class="src-badge" id="vi-source">&mdash;</span></div></div>
+        <div class="info-row"><div class="info-label">EXIF Authenticity</div><div class="info-value" id="vi-exif">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Signed At</div><div class="info-value" id="vi-ts">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="vi-author">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="vi-hash">&mdash;</div></div>
         <div class="info-row" id="vi-tamper-row" style="display:none">
-          <div class="info-label">Expected Hash</div><div class="info-value mono" id="vi-stored">—</div>
+          <div class="info-label">Expected Hash</div><div class="info-value mono" id="vi-stored">&mdash;</div>
         </div>
+        <div class="info-row" id="vi-tiles-row" style="display:none">
+          <div class="info-label">Changed Regions (3 &times; 3)</div>
+          <div class="tile-grid" id="vi-tiles"></div>
+        </div>
+        <div class="info-row" id="vi-notes-row" style="display:none"><div class="info-label">Notes</div><div class="info-list" id="vi-notes"></div></div>
       </div>
       <div class="status-badge" id="verifyStatus"></div>
     </div>
@@ -313,6 +338,15 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 
 <script>
 const pages=['p1','p2','p3a','p3b'];
+const STATUS_LABELS={
+  VALID:'Authentic',
+  TAMPERED:'Tampered',
+  INVALID_SIGNATURE:'Invalid signature',
+  KEY_MISMATCH:'Key mismatch',
+  NO_MANIFEST:'No manifest found',
+  MANIFEST_CORRUPT:'Manifest unreadable'
+};
+
 function goTo(id){
   pages.forEach(p=>{
     const el=document.getElementById(p);
@@ -321,6 +355,49 @@ function goTo(id){
   const t=document.getElementById(id);
   t.style.display='flex';
   requestAnimationFrame(()=>{t.style.opacity='1';t.classList.add('active');});
+}
+
+function setStatus(el,cls,msg){
+  el.className='status-badge '+cls+' show';
+  el.textContent='';
+  const dot=document.createElement('div');dot.className='sb-dot';
+  el.appendChild(dot);
+  el.appendChild(document.createTextNode(msg));
+}
+
+function fillList(row,box,items){
+  box.textContent='';
+  items.forEach(t=>{
+    const d=document.createElement('div');
+    d.textContent='\u26a0 '+t;
+    box.appendChild(d);
+  });
+  row.style.display=items.length?'flex':'none';
+}
+
+function exifText(e){
+  if(!e||e.score===null||e.score===undefined)return 'Unavailable';
+  return e.score+' / 100 \u00b7 '+e.grade;
+}
+
+function sourceClass(label){
+  if(label==='Camera Capture')return 'camera';
+  if(label==='AI Generated')return 'ai';
+  return '';
+}
+
+function setSource(el,label){
+  el.textContent=label||'\u2014';
+  el.className='src-badge '+sourceClass(label);
+}
+
+function drawTiles(box,changed,grid){
+  box.textContent='';
+  for(let i=0;i<grid*grid;i++){
+    const c=document.createElement('div');
+    c.className='tile'+(changed.includes(i)?' hit':'');
+    box.appendChild(c);
+  }
 }
 
 document.getElementById('titleBtn').addEventListener('click',function(e){
@@ -342,10 +419,14 @@ function wireZone(zoneId,inputId,fnameId,previewId,btnId){
   const zone=document.getElementById(zoneId),inp=document.getElementById(inputId);
   const fn=document.getElementById(fnameId),preview=document.getElementById(previewId);
   const btn=document.getElementById(btnId);
-  inp.addEventListener('change',()=>{
-    const f=inp.files[0];if(!f)return;
+  preview.onerror=()=>{preview.style.display='none';};
+  function show(f){
     fn.textContent=f.name;btn.disabled=false;
     preview.src=URL.createObjectURL(f);preview.style.display='block';
+  }
+  inp.addEventListener('change',()=>{
+    const f=inp.files[0];if(!f)return;
+    show(f);
   });
   zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('over');});
   zone.addEventListener('dragleave',()=>zone.classList.remove('over'));
@@ -353,8 +434,7 @@ function wireZone(zoneId,inputId,fnameId,previewId,btnId){
     e.preventDefault();zone.classList.remove('over');
     const f=e.dataTransfer.files[0];if(!f)return;
     const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;
-    fn.textContent=f.name;btn.disabled=false;
-    preview.src=URL.createObjectURL(f);preview.style.display='block';
+    show(f);
   });
 }
 wireZone('signZone','signFile','signFname','signPreview','signBtn');
@@ -367,32 +447,35 @@ async function doSign(){
   const ph=document.getElementById('signPlaceholder');
   btn.disabled=true;proc.classList.add('show');
   status.className='status-badge';info.style.display='none';ph.style.display='flex';
-  const fd=new FormData();fd.append('image',file);
+  const fd=new FormData();
+  fd.append('image',file);
+  fd.append('source_type',document.getElementById('signSource').value);
   try{
     const r=await fetch('/sign',{method:'POST',body:fd});
     const d=await r.json();
     proc.classList.remove('show');
     if(r.ok){
       ph.style.display='none';info.style.display='flex';
-      document.getElementById('si-schema').textContent='chain-of-trust/v1';
+      document.getElementById('si-schema').textContent='chain-of-trust/v2';
       document.getElementById('si-ts').textContent=new Date(d.timestamp).toLocaleString();
       document.getElementById('si-author').textContent=d.author||'chain-of-trust';
+      setSource(document.getElementById('si-source'),d.source_type);
+      document.getElementById('si-exif').textContent=exifText(d.exif);
       document.getElementById('si-hash').textContent=d.pixel_hash;
-      document.getElementById('si-ledger').textContent='Mock ledger \u00b7 anchored';
-      status.className='status-badge success show';
-      status.innerHTML='<div class="sb-dot"></div>Manifest embedded \u2014 downloading signed image...';
+      document.getElementById('si-ledger').textContent=d.ledger;
+      fillList(document.getElementById('si-notes-row'),document.getElementById('si-notes'),
+        ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
+      setStatus(status,'success','Manifest embedded \u2014 downloading signed image...');
       const a=document.createElement('a');
       a.href='/download/'+d.filename;a.download=d.filename;
       document.body.appendChild(a);a.click();document.body.removeChild(a);
     }else{
       ph.style.display='none';
-      status.className='status-badge error show';
-      status.innerHTML='<div class="sb-dot"></div>'+(d.error||'Unknown error');
+      setStatus(status,'error',d.error||'Unknown error');
     }
   }catch(e){
     proc.classList.remove('show');ph.style.display='none';
-    status.className='status-badge error show';
-    status.innerHTML='<div class="sb-dot"></div>Request failed';
+    setStatus(status,'error','Request failed');
   }
   btn.disabled=false;
 }
@@ -408,38 +491,60 @@ async function doVerify(){
   try{
     const r=await fetch('/verify',{method:'POST',body:fd});
     const d=await r.json();
-    proc.classList.remove('show');ph.style.display='none';info.style.display='flex';
-    document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'—';
-    document.getElementById('vi-author').textContent=d.author||'—';
-    document.getElementById('vi-hash').textContent=d.pixel_hash||'—';
+    proc.classList.remove('show');ph.style.display='none';
+    if(!r.ok){
+      info.style.display='none';
+      setStatus(status,'error',d.error||'Verification failed');
+      btn.disabled=false;
+      return;
+    }
+    info.style.display='flex';
+    document.getElementById('vi-status').textContent=STATUS_LABELS[d.status]||d.status;
+    setSource(document.getElementById('vi-source'),d.source_type);
+    document.getElementById('vi-exif').textContent=d.exif?exifText(d.exif):'\u2014';
+    document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'\u2014';
+    document.getElementById('vi-author').textContent=d.author||'\u2014';
+    document.getElementById('vi-hash').textContent=d.pixel_hash||'\u2014';
     const tamperRow=document.getElementById('vi-tamper-row');
+    const tilesRow=document.getElementById('vi-tiles-row');
+    tamperRow.style.display='none';tilesRow.style.display='none';
+    fillList(document.getElementById('vi-notes-row'),document.getElementById('vi-notes'),
+      ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
     if(d.status==='VALID'){
-      document.getElementById('vi-status').textContent='Authentic';
-      status.className='status-badge valid show';
-      status.innerHTML='<div class="sb-dot"></div>Image is authentic \u2014 pixels and signature verified.';
-      tamperRow.style.display='none';
+      setStatus(status,'valid','Image is authentic \u2014 pixels and signature verified.');
     }else if(d.status==='TAMPERED'){
-      document.getElementById('vi-status').textContent='Tampered';
-      document.getElementById('vi-stored').textContent=d.stored_hash||'—';
+      document.getElementById('vi-stored').textContent=d.stored_hash||'\u2014';
       tamperRow.style.display='flex';
-      status.className='status-badge tampered show';
-      status.innerHTML='<div class="sb-dot"></div>Pixel data has been modified since signing.';
+      drawTiles(document.getElementById('vi-tiles'),d.changed_tiles||[],d.grid||3);
+      tilesRow.style.display='flex';
+      setStatus(status,'tampered','Pixel data has been modified since signing.');
+    }else if(d.status==='INVALID_SIGNATURE'){
+      setStatus(status,'tampered',d.message||'Signature is invalid.');
     }else{
-      document.getElementById('vi-status').textContent=d.status.replace(/_/g,' ');
-      tamperRow.style.display='none';
-      status.className='status-badge error show';
-      status.innerHTML='<div class="sb-dot"></div>'+(d.message||'Verification failed');
+      setStatus(status,'error',d.message||'Verification failed');
     }
   }catch(e){
     proc.classList.remove('show');ph.style.display='none';
-    status.className='status-badge error show';
-    status.innerHTML='<div class="sb-dot"></div>Request failed';
+    setStatus(status,'error','Request failed');
   }
   btn.disabled=false;
 }
 </script>
 </body>
 </html>"""
+
+
+def save_upload(file_storage):
+    uid = uuid.uuid4().hex[:8]
+    original_name = secure_filename(file_storage.filename or "") or "image"
+    path = os.path.join(UPLOAD_FOLDER, f"{uid}_{original_name}")
+    file_storage.save(path)
+    return original_name, path
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify({"error": "The file is too large. The limit is 20 MB."}), 413
 
 
 @app.get("/")
@@ -449,35 +554,42 @@ def index():
 
 @app.post("/sign")
 def sign():
-    if "image" not in request.files:
+    f = request.files.get("image")
+    if f is None or not f.filename:
         return jsonify({"error": "No image uploaded"}), 400
-    f = request.files["image"]
-    if not f.filename or not allowed(f.filename):
-        return jsonify({"error": "Only JPEG and PNG files are supported"}), 400
-
-    uid = uuid.uuid4().hex[:8]
-    original_name = secure_filename(f.filename)
-    upload_path = os.path.join(UPLOAD_FOLDER, f"{uid}_{original_name}")
-    f.save(upload_path)
 
     try:
-        from src.pipeline import sign_and_embed
-        # Preserve original format — PNG stays PNG, JPEG stays JPEG
-        base, ext = os.path.splitext(original_name)
-        signed_name = f"{uid}_{base}_signed{ext}"
-        signed_path = os.path.join(SIGNED_FOLDER, signed_name)
-        result   = sign_and_embed(upload_path, PRIVATE_KEY, output_path=signed_path)
-        manifest = result["manifest"]
-        return jsonify({
-            "filename":   signed_name,
-            "pixel_hash": manifest["integrity"]["pixelHash"],
-            "timestamp":  manifest["timestamp"],
-            "author":     manifest["author"],
-        })
+        source_type = source_type_from_key(request.form.get("source_type", "camera_capture"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+
+    original_name, upload_path = save_upload(f)
+
+    try:
+        result = sign_and_embed(
+            upload_path,
+            PRIVATE_KEY,
+            source_type=source_type,
+            original_name=original_name,
+            output_dir=SIGNED_FOLDER,
+        )
+        manifest = result["manifest"]
+        ledger = manifest["ledger"]
+        return jsonify({
+            "filename":    os.path.basename(result["output_path"]),
+            "pixel_hash":  manifest["integrity"]["pixelHash"],
+            "timestamp":   manifest["timestamp"],
+            "author":      manifest["author"],
+            "source_type": source_type_label(manifest["image"]["digitalSourceType"]),
+            "exif":        manifest["exif"],
+            "warnings":    result["warnings"],
+            "ledger":      f"{ledger['provider']} \u00b7 anchored" if ledger["anchored"] else "Not anchored",
+        })
+    except ImageError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception:
+        app.logger.exception("sign failed")
+        return jsonify({"error": "The image could not be signed because of a server error."}), 500
     finally:
         if os.path.exists(upload_path):
             os.remove(upload_path)
@@ -485,36 +597,38 @@ def sign():
 
 @app.post("/verify")
 def verify():
-    if "image" not in request.files:
+    f = request.files.get("image")
+    if f is None or not f.filename:
         return jsonify({"error": "No image uploaded"}), 400
-    f = request.files["image"]
-    if not f.filename or not allowed(f.filename):
-        return jsonify({"error": "Only JPEG and PNG files are supported"}), 400
 
-    uid = uuid.uuid4().hex[:8]
-    upload_path = os.path.join(UPLOAD_FOLDER, f"{uid}_{secure_filename(f.filename)}")
-    f.save(upload_path)
+    original_name, upload_path = save_upload(f)
 
     try:
-        from src.pipeline import verify_signed_image
-        result   = verify_signed_image(upload_path, PUBLIC_KEY)
+        result = verify_signed_image(upload_path, PUBLIC_KEY, original_name=original_name)
         manifest = result.get("manifest") or {}
-        payload  = {
-            "status":     result["status"],
-            "message":    result["message"],
-            "pixel_hash": manifest.get("integrity", {}).get("pixelHash", ""),
-            "timestamp":  manifest.get("timestamp", ""),
-            "author":     manifest.get("author", ""),
+        source_uri = (manifest.get("image") or {}).get("digitalSourceType")
+        payload = {
+            "status":      result["status"],
+            "message":     result["message"],
+            "pixel_hash":  (manifest.get("integrity") or {}).get("pixelHash", ""),
+            "timestamp":   manifest.get("timestamp", ""),
+            "author":      manifest.get("author", ""),
+            "source_type": source_type_label(source_uri) if source_uri else "",
+            "exif":        manifest.get("exif"),
+            "warnings":    result.get("warnings", []),
         }
         if result["status"] == "TAMPERED":
             details = result.get("details", {})
-            payload["stored_hash"]  = details.get("stored_hash", "")
-            payload["current_hash"] = details.get("current_hash", "")
+            payload["stored_hash"]   = details.get("stored_hash", "")
+            payload["current_hash"]  = details.get("current_hash", "")
+            payload["changed_tiles"] = details.get("changed_tiles", [])
+            payload["grid"]          = details.get("grid", 3)
         return jsonify(payload)
-    except ValueError as e:
+    except ImageError as e:
         return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        app.logger.exception("verify failed")
+        return jsonify({"error": "The image could not be verified because of a server error."}), 500
     finally:
         if os.path.exists(upload_path):
             os.remove(upload_path)

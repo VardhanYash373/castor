@@ -1,97 +1,108 @@
-"""Stage 1 — Sign a JPEG/PNG: hash pixels, sign with private key."""
-
 import os
-import hashlib
+import json
 import base64
+import hashlib
+
 from PIL import Image
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .keygen import load_private_key
+from src.manifest.builder import DigitalSourceType
+from .formats import normalise_image
+from .keygen import load_private_key, public_key_fingerprint
 
-SUPPORTED_FORMATS = {"JPEG", "PNG"}
+GRID = 3
 
 
-def normalise_image(image_path: str) -> Image.Image:
-    """
-    Load and normalise an image to RGB ready for hashing.
+def pixel_hash_of(img: Image.Image) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"{img.size[0]}x{img.size[1]}".encode())
+    digest.update(img.tobytes())
+    return digest.hexdigest()
 
-    - JPEG: convert to RGB (handles CMYK cameras)
-    - PNG RGBA: composite transparency onto white then convert to RGB
-      so the hash is stable regardless of background rendering
-    - PNG RGB: convert directly
-    """
-    with Image.open(image_path) as img:
-        fmt = img.format
-        if fmt not in SUPPORTED_FORMATS:
-            raise ValueError(f"Unsupported format: {fmt}. Only JPEG and PNG are supported.")
 
-        if img.mode == "RGBA":
-            # Composite onto white — alpha channel would otherwise
-            # be filled with black by convert("RGB"), changing pixel values
-            background = Image.new("RGB", img.size, (255, 255, 255))
-            background.paste(img, mask=img.split()[3])
-            return background
+def tile_hashes(img: Image.Image, grid: int = GRID) -> list:
+    width, height = img.size
+    xs = [width * i // grid for i in range(grid + 1)]
+    ys = [height * i // grid for i in range(grid + 1)]
+    hashes_out = []
+    for row in range(grid):
+        for col in range(grid):
+            tile = img.crop((xs[col], ys[row], xs[col + 1], ys[row + 1]))
+            digest = hashlib.sha256()
+            digest.update(f"{tile.size[0]}x{tile.size[1]}".encode())
+            digest.update(tile.tobytes())
+            hashes_out.append(digest.hexdigest())
+    return hashes_out
 
-        return img.convert("RGB")
+
+def analyse_pixels(image_path: str) -> tuple:
+    img = normalise_image(image_path)
+    return pixel_hash_of(img), tile_hashes(img)
 
 
 def hash_pixels(image_path: str) -> str:
-    """
-    Extract normalised pixel bytes and return a SHA-256 hex digest.
-    Handles JPEG (including CMYK), PNG (including RGBA transparency).
-    Hash is purely a function of visual content — metadata is ignored.
-    """
-    img = normalise_image(image_path)
-    return hashlib.sha256(img.tobytes()).hexdigest()
+    return pixel_hash_of(normalise_image(image_path))
 
 
-def sign_hash(pixel_hash: str, private_key_path: str) -> str:
-    """
-    Sign a hex pixel hash with the ECDSA private key.
+def build_payload(
+    pixel_hash: str,
+    tiles: list,
+    source_type: str,
+    key_fingerprint: str,
+    exif_score,
+) -> bytes:
+    payload = {
+        "pixelHash": pixel_hash,
+        "tiles": tiles,
+        "sourceType": source_type,
+        "keyFingerprint": key_fingerprint,
+        "exifScore": exif_score,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
 
-    Returns:
-        Base64-encoded DER signature string.
-    """
-    private_key = load_private_key(private_key_path)
-    signature_bytes = private_key.sign(
-        pixel_hash.encode(),
-        ec.ECDSA(hashes.SHA256()),
-    )
-    return base64.b64encode(signature_bytes).decode()
 
-
-def sign_image(image_path: str, private_key_path: str) -> dict:
-    """
-    Hash the pixel data of a JPEG or PNG and sign it.
-
-    Returns a dict with:
-        pixel_hash  — SHA-256 hex digest of normalised pixel bytes
-        signature   — base64 ECDSA signature over the hash
-        format      — detected image format (JPEG / PNG)
-    """
+def sign_image(
+    image_path: str,
+    private_key_path: str,
+    source_type: str = DigitalSourceType.CAMERA_CAPTURE,
+    exif_score=None,
+) -> dict:
     with Image.open(image_path) as img:
         fmt = img.format
 
-    pixel_hash = hash_pixels(image_path)
-    signature  = sign_hash(pixel_hash, private_key_path)
+    pixel_hash, tiles = analyse_pixels(image_path)
+
+    private_key = load_private_key(private_key_path)
+    fingerprint = public_key_fingerprint(private_key.public_key())
+
+    payload = build_payload(pixel_hash, tiles, source_type, fingerprint, exif_score)
+    signature = base64.b64encode(
+        private_key.sign(payload, ec.ECDSA(hashes.SHA256()))
+    ).decode()
 
     print(f"[sign] Image      : {image_path}")
     print(f"[sign] Format     : {fmt}")
     print(f"[sign] Pixel hash : {pixel_hash}")
-    print(f"[sign] Signature  : {signature[:40]}...")
+    print(f"[sign] Key        : {fingerprint[:16]}...")
 
-    return {"pixel_hash": pixel_hash, "signature": signature, "format": fmt}
+    return {
+        "pixel_hash": pixel_hash,
+        "tiles": tiles,
+        "signature": signature,
+        "format": fmt,
+        "key_fingerprint": fingerprint,
+        "source_type": source_type,
+        "exif_score": exif_score,
+    }
 
 
 if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 3:
-        print("Usage: python -m src.crypto.sign <image.jpg|png> <keys/private.pem>")
+        print("Usage: python -m src.crypto.sign <image> <keys/private.pem>")
         sys.exit(1)
 
-    image_path = os.path.abspath(sys.argv[1])
-    key_path   = os.path.abspath(sys.argv[2])
-    result = sign_image(image_path, key_path)
+    result = sign_image(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
     print(result)
