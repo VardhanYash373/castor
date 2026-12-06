@@ -4,12 +4,18 @@ services:
     ports:
       - "5000:5000"
     volumes:
-      # Persist keys across restarts — critical for signature consistency
       - ./keys:/app/keys
+      - ./data:/app/data
     environment:
       - FLASK_SECRET_KEY=${FLASK_SECRET_KEY:-change-me-in-production}
       - LEDGER_MODE=${LEDGER_MODE:-mock}
       - MOCK_LEDGER_URL=http://ledger:5001
+      - CASTOR_DATA_DIR=/app/data
+      - CASTOR_SIGNED_DIR=/app/data/signed
+      - CASTOR_FILE_TTL=${CASTOR_FILE_TTL:-3600}
+      - CASTOR_WEB_RATE_LIMIT=${CASTOR_WEB_RATE_LIMIT:-30}
+      - CASTOR_API_RATE_LIMIT=${CASTOR_API_RATE_LIMIT:-60}
+      - CASTOR_TRUST_PROXY=${CASTOR_TRUST_PROXY:-0}
     depends_on:
       - ledger
     restart: unless-stopped

@@ -1,7 +1,6 @@
-# Never bake keys into the image
 keys/
+data/
 
-# Dev artifacts
 .venv/
 venv/
 __pycache__/
@@ -10,17 +9,16 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Tests not needed in production image
 tests/
 
-# Docs
 docs/
 *.md
 
-# OS
 .DS_Store
 Thumbs.db
 
-# Signed sample outputs
 *_signed.jpg
 *_signed.jpeg
+*.db
+*.db-wal
+*.db-shm

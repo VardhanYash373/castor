@@ -44,14 +44,19 @@ def test_empty_file_is_rejected(client, route):
 def test_text_disguised_as_jpeg_is_rejected(client, route):
     resp = post(client, route, b"not an image at all", "fake.jpg")
     assert resp.status_code == 400
-    assert "JPEG or PNG" in resp.get_json()["error"]
+    assert "not a recognised image" in resp.get_json()["error"]
+
 
 
 @pytest.mark.parametrize("route", ["/sign", "/verify"])
-def test_gif_disguised_as_jpeg_is_rejected(client, route):
+def test_gif_disguised_as_jpeg_is_accepted(client, route):
     resp = post(client, route, gif_bytes(), "animated.jpg")
-    assert resp.status_code == 400
-    assert "JPEG or PNG" in resp.get_json()["error"]
+    assert resp.status_code == 200
+    assert "error" not in resp.get_json()
+
+def test_gif_disguised_as_jpeg_is_signed_as_png(client):
+    resp = post(client, "/sign", gif_bytes(), "animated.jpg")
+    assert resp.get_json()["filename"].endswith(".png")
 
 
 @pytest.mark.parametrize("route", ["/sign", "/verify"])
