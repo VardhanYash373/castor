@@ -2,63 +2,73 @@
 
 **Cryptographic Image Provenance & Tamper Detection**
 
-> *"In a world where seeing is no longer believing, Castor makes the camera's word cryptographically 
-> binding."*
+> *"In a world where seeing is no longer believing, Castor makes the camera's word cryptographically binding."*
 
-**Current release: v2.1.0 (tested and working).**
+Current version: **v2.2.0**
 
 ---
 
 ## What It Does
 
-Castor cryptographically signs JPEG and PNG images and embeds an authenticity manifest in the file's XMP metadata. Anyone can later verify:
+Castor signs images with ECDSA P-256 and embeds an authenticity manifest in the file's XMP metadata. Anyone can later verify:
 
-- **Origin**: which key signed it and when
-- **Integrity**: whether a single pixel has changed since signing
-- **Declared source**: the digital source type, covered by the signature so it cannot be edited
-- **Anchoring**: a timestamped record on a mock ledger (Polygon Amoy is stubbed)
-
-Only pixel content is hashed. Metadata edits do not break the pixel hash, but edits to signed manifest fields break the signature.
-
-### Signed canonical payload
-
-The signature covers a canonical payload made of:
-
-- pixel hash
-- digital source type
-- tile hashes (3x3 grid)
-- public key fingerprint
-
-The payload is serialised as JSON with sorted keys and compact separators so signer and verifier produce identical bytes. Editing the source type or any tile hash in the manifest invalidates the signature.
-
-Images signed before v2.1.0 do not verify. Re-sign them.
-
-### Key fingerprint and KEY MISMATCH
-
-ECDSA alone cannot distinguish a wrong key from a forged signature. The manifest stores the SHA-256 fingerprint of the signer's public key (over its DER SubjectPublicKeyInfo encoding), and that fingerprint is part of the signed payload.
-
-| Condition | Status |
-|---|---|
-| Manifest fingerprint differs from the verifier's public key | `KEY_MISMATCH` |
-| Fingerprint matches but signature check fails | `INVALID_SIGNATURE` |
-| Signature valid but current pixels differ from the signed hash | `TAMPERED` |
-| All checks pass | `VALID` |
-
-Verification order: fingerprint, signature, then pixels.
-
-### Formats
-
-JPEG and PNG are both supported. CMYK images are converted to RGB before hashing, and the sign response includes a warning that the conversion happened. The UI shows the warning next to the result.
+- **Origin**: who signed it, when, and the declared source type
+- **Integrity**: whether a single pixel changed since signing, and which region of the image changed
+- **Key trust**: whether the image was signed with the key the verifier trusts
 
 ---
 
+## Features
+
+### Signing
+- Accepts any image format Pillow can decode (JPEG, PNG, TIFF, WebP, BMP, GIF, ICO, PPM, and HEIC/AVIF when `pillow-heif` is installed)
+- JPEG, PNG, TIFF and static WebP keep their format. Every other format is signed as a lossless PNG, because XMP cannot be written into it. Animated files are signed as a first-frame PNG with a warning
+- Digital source type selector: Camera Capture, Digitised from Film, Composite, AI Generated (IPTC vocabulary)
+- EXIF authenticity score (0 to 100) with flags such as "No camera metadata" or "Editing software recorded"
+- The signature covers a canonical payload: pixel hash, tile hashes, source type, key fingerprint and EXIF score, so none of them can be edited without breaking verification
+- Batch signing: up to 25 images into one ZIP with a `report.json`
+
+### Verification
+Distinct, specific statuses:
+
+| Status | Meaning |
+|---|---|
+| `VALID` | Pixels and signature both verified |
+| `TAMPERED` | Pixels changed since signing. A 3x3 grid shows which regions changed |
+| `INVALID_SIGNATURE` | Manifest was edited or forged |
+| `KEY_MISMATCH` | Signed with a different key than the verifier trusts |
+| `NO_MANIFEST` | Never signed, or metadata was stripped |
+| `MANIFEST_CORRUPT` | Manifest damaged, incomplete, or an unsupported schema version |
+
+### Input handling
+- Format detected from file content (magic bytes), not the extension. A mismatch produces a warning
+- Clean, specific errors for empty, truncated, corrupt and non-image files
+- CMYK and other colour modes are converted to RGB for hashing, with a warning
+- Per-file size limit (20 MB default) and per-request limit
+
+### REST API
+- `/api/v1` with API keys (`X-API-Key` or `Authorization: Bearer`)
+- Keys are stored hashed in SQLite and managed from the CLI
+- Per-key rate limiting shared across gunicorn workers, with `X-RateLimit-*` and `Retry-After` headers
+- Owner-scoped file downloads
+
+### Web UI
+- Sign (single or multi-select), Verify, and Gallery pages
+- Gallery: session-scoped list of recently signed images with Download, Verify and Remove. Entries expire with their files
+- Per-IP rate limiting on the web endpoints
+
+### Storage and cleanup
+- SQLite for API keys, rate limits and the signed-file registry
+- Signed files expire after a TTL (1 hour default). A background cleaner removes expired files, orphaned files, stale uploads and old rate-limit rows
+
+
 ## Demo Flow
 
-1. Open the web UI and click through to Sign
-2. Upload a clean JPEG or PNG and sign it, which downloads a signed copy
-3. Edit one pixel in any image editor and save
-4. Upload the edited file to Verify
-5. The tamper alert fires with expected vs. actual hash
+1. Sign an image in the web UI and pick its source type
+2. Verify the downloaded file and confirm Authentic
+3. Change one pixel in an editor, or with the script below
+4. Verify the tampered file: Tampered, with the changed region highlighted
+5. Strip the metadata and verify again: No manifest found
 
 ---
 
@@ -69,51 +79,138 @@ git clone https://github.com/VardhanYash373/castor.git
 cd castor
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-sudo apt install libimage-exiftool-perl
+```
+
+Install exiftool:
+
+```bash
+sudo apt install libimage-exiftool-perl      # Ubuntu / WSL2
+sudo pacman -S perl-image-exiftool           # Arch
+brew install exiftool                        # macOS
+```
+
+Then:
+
+```bash
 cp .env.example .env
 python -m src.crypto.keygen
 python -m src.web.app
+# http://localhost:5000
 ```
 
-Open http://localhost:5000. `exiftool` is a system dependency and must be on `PATH`.
+If `pillow-heif` fails to install on a very new Python, remove it from `requirements.txt`. Only HEIC and AVIF uploads are affected.
+
+---
+
+## REST API
+
+Create a key:
+
+```bash
+python -m src.apikeys create mykey --limit 60
+python -m src.apikeys list
+python -m src.apikeys revoke 1
+```
+
+The key is shown once and cannot be recovered. The limit is requests per window (60 seconds by default). A batch of N images costs N units.
+
+| Method | Route | Description |
+|---|---|---|
+| `GET` | `/api/v1/health` | Liveness check, no key needed |
+| `POST` | `/api/v1/sign` | Form fields: `image`, optional `source_type` |
+| `POST` | `/api/v1/sign/batch` | Form fields: `images` (repeated), optional `source_type`. Returns a ZIP link |
+| `POST` | `/api/v1/verify` | Form field: `image` |
+| `GET` | `/api/v1/files/<filename>` | Download a file you signed. Owner only |
+
+`source_type` is one of `camera_capture`, `digitised_from_film`, `composite`, `ai_generated`.
+
+```bash
+KEY=ck_your_key_here
+
+curl -H "X-API-Key: $KEY" -F image=@photo.png -F source_type=composite \
+  http://localhost:5000/api/v1/sign
+
+curl -H "X-API-Key: $KEY" -F images=@a.png -F images=@b.bmp \
+  http://localhost:5000/api/v1/sign/batch
+
+curl -H "X-API-Key: $KEY" -o signed.png \
+  http://localhost:5000/api/v1/files/<filename>
+
+curl -H "X-API-Key: $KEY" -F image=@signed.png \
+  http://localhost:5000/api/v1/verify
+```
+
+Exceeding the limit returns `429` with a `Retry-After` header.
+
+---
+
+## Tamper Test Script
+
+Editors usually strip metadata, so to test tile detection, change one pixel and copy the manifest back:
+
+```bash
+python -c "
+from PIL import Image
+im = Image.open('signed.png').convert('RGB')
+im.putpixel((290, 290), (255, 0, 0))
+im.save('tampered.png')
+"
+exiftool -TagsFromFile signed.png -XMP:All -overwrite_original tampered.png
+```
+
+Verifying `tampered.png` highlights only the bottom-right tile.
 
 ---
 
 ## Configuration
 
+All settings are environment variables, read in `src/config.py`.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `FLASK_SECRET_KEY` | `dev-secret` | Flask session secret, always override in production |
-| `FLASK_PORT` | `5000` | Port for `python -m src.web.app` |
-| `LEDGER_MODE` | `mock` | `mock` or `polygon` (polygon is not implemented yet) |
-| `MOCK_LEDGER_URL` | `http://localhost:5001` | Mock ledger base URL |
-| `MOCK_LEDGER_PORT` | `5001` | Port for `python -m src.ledger.mock_server` |
+| `FLASK_SECRET_KEY` | `dev-secret` | Signs the gallery session cookie. Set a real value in production |
+| `CASTOR_KEYS_DIR` | `keys` | Location of `private.pem` and `public.pem` |
+| `CASTOR_DATA_DIR` | `data` | SQLite database location |
+| `CASTOR_DB_PATH` | `data/castor.db` | Database file override |
+| `CASTOR_SIGNED_DIR` | `/tmp/castor_signed` | Signed output files |
+| `CASTOR_UPLOAD_DIR` | `/tmp/castor_uploads` | Temporary uploads |
+| `CASTOR_FILE_TTL` | `3600` | Seconds a signed file is kept |
+| `CASTOR_CLEANUP_INTERVAL` | `300` | Seconds between cleanup runs |
+| `CASTOR_CLEANUP_THREAD` | `1` | Set `0` to disable the background cleaner |
+| `CASTOR_MAX_FILE_MB` | `20` | Per-file upload limit |
+| `CASTOR_MAX_REQUEST_MB` | `120` | Per-request upload limit |
+| `CASTOR_MAX_BATCH_FILES` | `25` | Images per batch |
+| `CASTOR_WEB_RATE_LIMIT` | `30` | Web requests per window, per IP |
+| `CASTOR_API_RATE_LIMIT` | `60` | Default limit for new API keys |
+| `CASTOR_RATE_WINDOW` | `60` | Rate limit window in seconds |
+| `CASTOR_TRUST_PROXY` | `0` | Set `1` behind a reverse proxy (Railway) so client IPs are correct |
+| `LEDGER_MODE` | `mock` | `mock` or `polygon` |
+| `MOCK_LEDGER_URL` | `http://localhost:5001` | Mock ledger address |
 
 ---
 
 ## Deployment
 
 ### Option A: Docker (local)
-
 ```bash
 docker compose up --build
+# http://localhost:5000
+```
+`./keys` and `./data` are mounted as volumes, so keys, the database and signed files survive restarts. Create an API key inside the container:
+```bash
+docker compose exec castor python -m src.apikeys create mykey
 ```
 
-Serves the app on http://localhost:5000 and the mock ledger on port 5001. `./keys` is mounted so key pairs persist across restarts. If no keys exist, the entrypoint generates an ephemeral pair and warns you. Because the fingerprint is bound into every signature, losing the keys means previously signed images report `KEY_MISMATCH` against the new pair.
-
 ### Option B: Railway
-
 ```bash
 npm install -g @railway/cli
 railway login
 railway init
 railway up
 ```
+Set `FLASK_SECRET_KEY` in the Railway dashboard. `CASTOR_TRUST_PROXY=1` is already set in `railway.toml`. Attach a volume for `/app/data` if you want the database and gallery to persist across deploys.
 
-Railway builds from the `Dockerfile` and runs `docker-entrypoint.sh`. Set `FLASK_SECRET_KEY` in the Railway dashboard. Without a persistent volume for `keys/`, keys regenerate on each deploy.
-
-### Option C: AWS EC2 via Terraform
-
+### Option C: AWS EC2 via Terraform (free tier)
 ```bash
 cd infra/
 cp terraform.tfvars.example terraform.tfvars
@@ -121,8 +218,7 @@ terraform init
 terraform apply
 terraform destroy
 ```
-
-Set `repo_url` and `flask_secret_key` in `terraform.tfvars` before applying. Terraform provisions a `t3.micro` instance, installs Docker, clones the repo and launches the app. `terraform destroy` removes everything.
+Terraform creates a `t3.micro` instance, installs Docker, clones the repo and starts the app.
 
 ---
 
@@ -131,126 +227,48 @@ Set `repo_url` and `flask_secret_key` in `terraform.tfvars` before applying. Ter
 ```
 castor/
 ├── src/
+│   ├── config.py            # Environment-driven settings
+│   ├── db.py                # SQLite: API keys, rate limits, file registry
+│   ├── ratelimit.py         # Rate limit headers and 429 responses
+│   ├── service.py           # Shared sign / verify / batch logic
+│   ├── cleanup.py           # TTL and orphan cleanup
+│   ├── apikeys.py           # API key CLI
+│   ├── api.py               # /api/v1 blueprint
+│   ├── pipeline.py          # End-to-end sign / verify pipeline
 │   ├── crypto/
-│   │   ├── formats.py
-│   │   ├── keygen.py
-│   │   ├── payload.py
-│   │   ├── sign.py
-│   │   └── verify.py
+│   │   ├── formats.py       # Format detection, validation, normalisation
+│   │   ├── keygen.py        # Key generation and fingerprints
+│   │   ├── sign.py          # Pixel and tile hashing, payload signing
+│   │   └── verify.py        # Verification and status logic
 │   ├── manifest/
-│   │   ├── builder.py
-│   │   ├── embed.py
-│   │   └── exif_score.py
+│   │   ├── builder.py       # Manifest schema v2, source types
+│   │   ├── embed.py         # XMP read / write
+│   │   └── exif_score.py    # EXIF authenticity score
 │   ├── ledger/
-│   │   ├── client.py
-│   │   └── mock_server.py
-│   ├── web/
-│   │   ├── __init__.py
-│   │   ├── app.py
-│   │   ├── app2.py
-│   │   └── staticapp.py
-│   ├── pipeline.py
-│   └── validation.py
+│   │   ├── mock_server.py
+│   │   └── client.py
+│   └── web/
+│       └── app.py           # Flask web UI and web routes
+├── infra/                   # Terraform for AWS EC2
 ├── tests/
-│   ├── test_png/
-│   │   └── test_png.py
-│   ├── test_build_a.py
+│   ├── conftest.py
 │   ├── test_crypto.py
-│   ├── test_ledger.py
 │   ├── test_manifest.py
 │   ├── test_pipeline.py
-│   ├── test_validation.py
-│   └── test_web_validation.py
-├── infra/
-│   ├── main.tf
-│   ├── outputs.tf
-│   ├── terraform.tfvars.example
-│   ├── user_data.sh.tpl
-│   └── variables.tf
-├── keys/
-│   ├── private.pem
-│   └── public.pem
-├── samples/
-│   └── anime-horizon.jpg
-├── docs/
-│   └── architecture.md
+│   ├── test_ledger.py
+│   ├── test_build_a.py
+│   └── test_build_b.py
+├── keys/                    # Generated key pairs (gitignored)
+├── data/                    # SQLite database (gitignored)
+├── docs/architecture.md
 ├── Dockerfile
 ├── docker-compose.yml
 ├── docker-entrypoint.sh
 ├── railway.toml
-├── requirements.txt
 ├── .env.example
-├── .dockerignore
-├── .gitignore
+├── requirements.txt
 └── README.md
 ```
-
-`keys/` is generated by `python -m src.crypto.keygen` and is gitignored. `infra/` also holds `terraform.tfvars` and state files locally, all gitignored.
-
-| Module | Role |
-|---|---|
-| `crypto/formats.py` | Image format detection and RGB normalisation |
-| `crypto/keygen.py` | ECDSA P-256 key generation, loading and fingerprinting |
-| `crypto/payload.py` | Canonical signed payload construction |
-| `crypto/sign.py` | Pixel and tile hashing, payload signing |
-| `crypto/verify.py` | Fingerprint, signature and pixel verification |
-| `manifest/builder.py` | Manifest builder (`chain-of-trust/v2`) |
-| `manifest/embed.py` | Manifest embed/read in XMP via exiftool |
-| `manifest/exif_score.py` | EXIF authenticity scoring |
-| `ledger/` | Mock ledger server and client with a Polygon stub |
-| `pipeline.py` | End-to-end `sign_and_embed` and `verify_signed_image` |
-| `validation.py` | Upload and input validation |
-| `web/app.py` | Main Flask UI with `/sign`, `/verify`, `/download/<file>` |
-| `web/app2.py` | Alternate UI variant (dark/orange theme) |
-| `web/staticapp.py` | Alternate single-page UI variant |
-
----
-
-## Manifest Schema (`chain-of-trust/v2`)
-
-```json
-{
-  "schema": "chain-of-trust/v2",
-  "id": "<uuid4>",
-  "timestamp": "<ISO-8601 UTC>",
-  "author": "chain-of-trust",
-  "image": {
-    "path": "<original path>",
-    "digitalSourceType": "<C2PA/IPTC URI>"
-  },
-  "integrity": {
-    "algorithm": "sha256",
-    "pixelHash": "<64-char hex>",
-    "tileGrid": "3x3",
-    "tileHashes": ["<64-char hex>", "... 9 total"]
-  },
-  "signer": {
-    "keyFingerprint": "<64-char hex SHA-256 of public key DER>"
-  },
-  "signature": {
-    "algorithm": "ecdsa-p256",
-    "value": "<base64 DER>"
-  },
-  "ledger": {
-    "anchored": false,
-    "txHash": null,
-    "provider": null
-  }
-}
-```
-
-Signed fields: `pixelHash`, `digitalSourceType`, `tileHashes`, `keyFingerprint`. Not signed: `id`, `timestamp`, `author`, `image.path`, `ledger`.
-
----
-
-## How Hashing Works
-
-Images are normalised to RGB before hashing so the digest depends only on visual content:
-
-- JPEG, including CMYK, is converted to RGB (CMYK adds a warning to the response)
-- PNG with alpha is composited onto white, then converted to RGB
-- PNG without alpha is converted directly to RGB
-- Any other format is rejected with a clear error
 
 ---
 
@@ -259,8 +277,16 @@ Images are normalised to RGB before hashing so the digest depends only on visual
 ```bash
 python -m src.crypto.keygen
 python -m src.crypto.sign <image> keys/private.pem
-python -m src.pipeline sign   <image> keys/private.pem
+python -m src.crypto.verify <image> keys/public.pem
+
+python -m src.pipeline sign   <image> keys/private.pem [camera_capture|digitised_from_film|composite|ai_generated]
 python -m src.pipeline verify <image> keys/public.pem
+
+python -m src.apikeys create <name> [--limit N]
+python -m src.apikeys list
+python -m src.apikeys revoke <id>
+
+python -m src.cleanup
 python -m src.ledger.mock_server
 python -m src.web.app
 ```
@@ -273,7 +299,7 @@ python -m src.web.app
 python -m pytest tests/ -v
 ```
 
-Tests that touch XMP require `exiftool` and are skipped without it. Ledger tests start the mock server on port 5001.
+Tests that need `exiftool` are skipped automatically when it is not installed. `tests/test_ledger.py` starts the mock ledger on port 5001 by itself.
 
 ---
 
@@ -281,92 +307,64 @@ Tests that touch XMP require `exiftool` and are skipped without it. Ledger tests
 
 | Layer | Tools |
 |---|---|
-| Language | Python 3.12+ |
-| Cryptography | `cryptography` (ECDSA P-256, SHA-256) |
-| Image I/O | Pillow |
-| Metadata | exiftool via subprocess |
-| Ledger | Mock Flask API, Polygon Amoy via `web3.py` (stub) |
-| Web UI | Flask + Gunicorn |
+| Language | Python 3.12 (Docker image) |
+| Cryptography | `cryptography`: ECDSA P-256, SHA-256 |
+| Image I/O | Pillow, optional `pillow-heif` |
+| Metadata | exiftool (XMP) |
+| Database | SQLite (WAL mode) |
+| Web | Flask + Gunicorn |
+| Ledger | Mock Flask API (Polygon Amoy stub) |
 | Containers | Docker + Docker Compose |
-| Cloud deploy | Railway, AWS EC2 (Terraform) |
-| Config | `python-dotenv` |
+| Cloud | Railway / AWS EC2 (Terraform) |
 | Tests | pytest |
 
 ---
 
 ## Security
 
-- Private keys live in `keys/`, gitignored and excluded from the Docker image via `.dockerignore`
-- `.env`, `terraform.tfvars` and Terraform state are gitignored
-- Uploads are stored in `/tmp/castor_uploads` and deleted after each request
-- Upload size is capped at 20 MB
+- Private keys live in `keys/` and are gitignored. `.env`, `terraform.tfvars`, `data/` and Terraform state are gitignored too
+- API keys are stored as SHA-256 hashes. The plaintext is shown once at creation
+- The signature covers pixel hash, tile hashes, source type, key fingerprint and EXIF score
+- Gallery downloads are scoped to the browser session. API downloads are scoped to the key that signed the file
+- Uploads are processed in a temp directory and deleted straight after each request
+- Set a strong `FLASK_SECRET_KEY` outside local development
 
 ---
 
-## Standards
+## Known Limitations
 
-`digitalSourceType` mirrors the C2PA / IPTC vocabulary used by Adobe, BBC and Microsoft. The architecture can be upgraded to full C2PA compliance.
-
-See [`docs/architecture.md`](docs/architecture.md) for full system design.
-
----
-
-## Known Limitations & Edge Cases
-
-### Handled
-
-- Wrong key is reported as `KEY_MISMATCH`, not `INVALID_SIGNATURE`
-- Edits to source type or tile hashes in the manifest invalidate the signature
-- CMYK JPEGs are converted to RGB with a warning
-- PNG transparency is composited onto white so hashes are stable
-- Unsupported formats are rejected by content, not by extension
-- Uploads over 20 MB are rejected
-- Temporary upload files are always cleaned up
-
-### Open: input handling
-
-- Corrupted or empty images surface as a generic error rather than a clean message
-- Animated GIF or WebP renamed to `.jpg` is rejected, but the message is not user-friendly
-
-### Open: signing
-
-- Re-signing an already signed image silently overwrites its manifest and should warn
-- Signing twice yields different but both-valid signatures, since the UUID and timestamp differ
-- A failed signing may leave a partial output file with no cleanup
-- Tools that strip XMP remove the manifest silently
-- The sign pipeline does not yet call the ledger client, so anchoring is not performed during signing
-- `id`, `timestamp` and `author` are not covered by the signature
-
-### Open: verification
-
-- Recompression by WhatsApp, Instagram or iMessage changes pixels and always reports TAMPERED
-- Screenshots of signed images are reported TAMPERED
-- An image with no manifest returns `INVALID_SIGNATURE` instead of a distinct `NO_MANIFEST` status
-- A corrupted manifest JSON returns a parse error rather than a clean status
-
-### Open: infrastructure
-
-- `/tmp/castor_signed` is never cleaned and will fill the disk on a busy server
-- Signed files vanish on container restart, so download links 404
-- Very large images may exceed the 120 s gunicorn timeout
-- There is no rate limiting on `/sign` and `/verify`
-- Keys should be mounted read-only in production
+- **Recompression:** WhatsApp, Instagram and iMessage recompress images, and screenshots change pixels. Both always verify as Tampered. This is expected behaviour
+- **Metadata stripping:** Tools that strip XMP remove the manifest, so the image verifies as No manifest found
+- **Schema change:** Images signed before v2.0.0 use schema v1 and report Manifest unreadable
+- **Re-signing:** Signing an already signed image replaces its manifest without warning, and each signature is unique (new ID and timestamp)
+- **Ledger:** The mock ledger server and client exist, but signing does not anchor yet. The UI shows "Not anchored". Polygon Amoy is a stub
+- **Private key in container:** Anyone with shell access to the container can read `keys/private.pem`. Mount it read-only in production
+- **Gunicorn timeout:** The default is 120 seconds. Very large batches may need a higher `--timeout` in `docker-entrypoint.sh`
+- **Rate limit on Railway:** Without `CASTOR_TRUST_PROXY=1`, every visitor appears as one IP
 
 ---
 
 ## Roadmap
 
-- **EXIF Authenticity Score**: score camera make, GPS, thumbnail and exposure plausibility, and flag missing EXIF as possible synthetic origin
-- **DigitalSourceType Selector**: the source type is already signed, so what remains is letting the signer choose Camera Capture, Composite or AI Generated and showing it prominently on verify
-- **Tamper Region Diff**: tile hashes are already signed, so what remains is comparing them on verify and showing which regions changed
-- **Signed Image Gallery**: verify recently signed images in-session without re-uploading
-- **QR Code on Signed Image**: link to a verify URL so a phone can check an image
-- **Batch Sign**: sign multiple images and download as a zip
-- **Named Signers**: tie keys to identities such as news orgs and courts via a public key registry
-- **REST API**: `/api/sign` and `/api/verify` with API keys for CMS and camera integrations
-- **Camera SDK**: sign at capture time on Android and iOS
+Planned next:
+
+- **QR code on signed image:** a corner QR linking to a record page for the signed image, so a phone can check signer, time and ledger status
+- **Named signers:** tie key pairs to identities (name, organisation, role). The verifier shows "Signed by: ..." from a registry
+
+Later:
+
+- **Ledger anchoring:** wire the ledger client into signing and show the transaction on the manifest
+- **Camera SDK:** sign at capture time on Android and iOS
+
+Done: DigitalSourceType selector, EXIF authenticity score, tile diff on tamper, NO MANIFEST and KEY MISMATCH statuses, magic-byte checks and clean errors, REST API with keys and rate limiting, batch sign, `/tmp` cleanup, signed image gallery.
 
 ---
+
+## Standards
+
+`digitalSourceType` mirrors the **C2PA / IPTC vocabulary** used by Adobe, BBC and Microsoft. The architecture is upgradeable to full C2PA compliance.
+
+See [`docs/architecture.md`](docs/architecture.md) for the system design and deployment diagrams. That file still describes v1, so it needs updating separately.
 
 ## License
 

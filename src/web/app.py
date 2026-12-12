@@ -1,28 +1,34 @@
 import os
+import time
 import uuid
+import logging
+from datetime import timedelta
 
-from flask import Flask, request, jsonify, render_template_string, send_from_directory
-from werkzeug.utils import secure_filename
-from dotenv import load_dotenv
+from flask import Flask, Response, request, jsonify, send_from_directory, session
+from werkzeug.middleware.proxy_fix import ProxyFix
 
+from src import config, db, service, cleanup, ratelimit
+from src.api import bp as api_bp
 from src.crypto.formats import ImageError
-from src.manifest.builder import source_type_from_key, source_type_label
-from src.pipeline import sign_and_embed, verify_signed_image
+from src.manifest.builder import source_type_from_key
 
-load_dotenv()
+log = logging.getLogger("castor.web")
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret")
+app.config["MAX_CONTENT_LENGTH"] = config.MAX_REQUEST_BYTES
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=max(config.FILE_TTL, 3600))
 
-UPLOAD_FOLDER = "/tmp/castor_uploads"
-SIGNED_FOLDER = "/tmp/castor_signed"
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+if config.TRUST_PROXY:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-os.makedirs(SIGNED_FOLDER, exist_ok=True)
+service.ensure_dirs()
+db.init_db()
+app.register_blueprint(api_bp)
 
-PRIVATE_KEY = os.path.abspath("keys/private.pem")
-PUBLIC_KEY  = os.path.abspath("keys/public.pem")
+if config.CLEANUP_THREAD:
+    cleanup.start_background()
 
 
 HTML = """<!DOCTYPE html>
@@ -104,7 +110,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 }
 .back-btn:hover{color:var(--orange)}
 
-#p3a,#p3b{flex-direction:column;background:var(--bg)}
+#p3a,#p3b,#p3c{flex-direction:column;background:var(--bg)}
 .p3-header{
   padding:20px 32px;border-bottom:1px solid var(--lgrey);
   display:flex;align-items:center;gap:16px;flex-shrink:0;
@@ -159,6 +165,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .info-value.mono{font-family:monospace;font-size:11px;color:#555}
 .info-list{display:flex;flex-direction:column;gap:4px}
 .info-list div{font-size:12px;color:var(--orange-d);line-height:1.4}
+.info-list div.ok{color:var(--dark)}
 .info-placeholder{flex:1;display:flex;flex-direction:column;gap:10px;justify-content:center}
 .ph-bar{height:12px;background:var(--lgrey);border-radius:3px;animation:ph-pulse 1.5s ease-in-out infinite}
 .ph-bar:nth-child(2){width:70%}
@@ -191,6 +198,28 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .processing.show{display:flex}
 .spinner{width:14px;height:14px;border:2px solid var(--lgrey);border-top-color:var(--orange);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.gal-body{flex:1;overflow-y:auto;padding:32px;display:flex;flex-direction:column;gap:12px;background:var(--bg)}
+.gal-empty{font-size:13px;color:var(--mgrey);text-align:center;padding:60px 0;display:none}
+.gal-row{border:1px solid var(--lgrey);border-radius:8px;padding:16px 20px;display:flex;flex-direction:column;gap:10px;transition:border-color .2s}
+.gal-row:hover{border-color:var(--orange)}
+.gal-top{display:flex;align-items:center;gap:16px}
+.gal-name{font-size:14px;font-weight:500;color:var(--dark);word-break:break-all;flex:1}
+.gal-meta{font-size:11px;letter-spacing:.05em;color:var(--mgrey);display:flex;gap:18px;flex-wrap:wrap}
+.gal-actions{display:flex;gap:8px;flex-wrap:wrap}
+.mini-btn{
+  display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--dark);
+  background:var(--bg);color:var(--dark);font-family:var(--font-body);font-size:11px;
+  letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;
+  transition:background .2s,border-color .2s,color .2s;
+}
+.mini-btn:hover{background:var(--orange);border-color:var(--orange);color:#fff}
+.mini-btn:disabled{background:var(--lgrey);border-color:var(--lgrey);color:var(--mgrey);cursor:not-allowed}
+.gal-result{display:none;padding:10px 14px;border-radius:6px;font-size:12px;line-height:1.5}
+.gal-result.show{display:block}
+.gal-result.valid{background:rgba(46,160,67,.08);border:1px solid rgba(46,160,67,.2);color:#1a7f37}
+.gal-result.tampered{background:rgba(231,76,60,.08);border:1px solid rgba(231,76,60,.2);color:#c0392b}
+.gal-result.error{background:rgba(232,97,26,.08);border:1px solid rgba(232,97,26,.2);color:var(--orange-d)}
 </style>
 </head>
 <body>
@@ -237,6 +266,19 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
       <div class="hex-label">VERIFY</div>
       <div class="hex-desc">Check authenticity</div>
     </div>
+    <div class="hex-btn" onclick="goTo('p3c')">
+      <div class="hex-shape">
+        <svg viewBox="0 0 120 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <polygon points="60,4 116,34 116,104 60,134 4,104 4,34" fill="#1c1c1c"/>
+          <rect x="43" y="53" width="15" height="15" rx="2" fill="white" opacity=".9"/>
+          <rect x="62" y="53" width="15" height="15" rx="2" fill="#e8611a"/>
+          <rect x="43" y="72" width="15" height="15" rx="2" fill="white" opacity=".9"/>
+          <rect x="62" y="72" width="15" height="15" rx="2" fill="white" opacity=".9"/>
+        </svg>
+      </div>
+      <div class="hex-label">GALLERY</div>
+      <div class="hex-desc">Recently signed</div>
+    </div>
   </div>
 </div>
 
@@ -251,9 +293,9 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
     <div class="p3-col">
       <div class="col-label">Image Input</div>
       <div class="drop-zone" id="signZone">
-        <input type="file" id="signFile" accept="image/*,.heic,.heif,.avif,.tif,.tiff">
+        <input type="file" id="signFile" multiple accept="image/*,.heic,.heif,.avif,.tif,.tiff">
         <div class="dz-icon"><div class="dz-icon-inner"></div></div>
-        <div class="dz-text"><strong>Choose an image</strong><br>any format &middot; or drag it here</div>
+        <div class="dz-text"><strong>Choose images</strong><br>any format &middot; one or many &middot; or drag them here</div>
         <div class="dz-fname" id="signFname"></div>
       </div>
       <img class="img-preview" id="signPreview" alt="preview">
@@ -266,7 +308,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
           <option value="ai_generated">AI Generated</option>
         </select>
       </div>
-      <div class="processing" id="signProc"><div class="spinner"></div>Signing image...</div>
+      <div class="processing" id="signProc"><div class="spinner"></div>Signing...</div>
       <button class="action-btn" id="signBtn" disabled onclick="doSign()">Sign &amp; Embed Manifest</button>
     </div>
     <div class="p3-col">
@@ -284,6 +326,11 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
         <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="si-hash">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Ledger</div><div class="info-value" id="si-ledger">&mdash;</div></div>
         <div class="info-row" id="si-notes-row" style="display:none"><div class="info-label">Notes</div><div class="info-list" id="si-notes"></div></div>
+      </div>
+      <div class="info-panel" id="batchInfo" style="display:none">
+        <div class="info-row"><div class="info-label">Signed</div><div class="info-value" id="bi-signed">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Failed</div><div class="info-value" id="bi-failed">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Files</div><div class="info-list" id="bi-list"></div></div>
       </div>
       <div class="status-badge" id="signStatus"></div>
     </div>
@@ -336,8 +383,21 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   </div>
 </div>
 
+<div class="page" id="p3c" style="flex-direction:column">
+  <div class="p3-header">
+    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
+    <div class="p3-dot"></div>
+    <div class="p3-mode">GALLERY</div>
+    <div class="p3-hint">This session &middot; files expire automatically</div>
+  </div>
+  <div class="gal-body">
+    <div class="gal-empty" id="galEmpty">No signed images in this session yet.</div>
+    <div id="galList" style="display:flex;flex-direction:column;gap:12px"></div>
+  </div>
+</div>
+
 <script>
-const pages=['p1','p2','p3a','p3b'];
+const pages=['p1','p2','p3a','p3b','p3c'];
 const STATUS_LABELS={
   VALID:'Authentic',
   TAMPERED:'Tampered',
@@ -355,6 +415,7 @@ function goTo(id){
   const t=document.getElementById(id);
   t.style.display='flex';
   requestAnimationFrame(()=>{t.style.opacity='1';t.classList.add('active');});
+  if(id==='p3c')loadGallery();
 }
 
 function setStatus(el,cls,msg){
@@ -400,6 +461,12 @@ function drawTiles(box,changed,grid){
   }
 }
 
+function triggerDownload(url,name){
+  const a=document.createElement('a');
+  a.href=url;a.download=name||'';
+  document.body.appendChild(a);a.click();document.body.removeChild(a);
+}
+
 document.getElementById('titleBtn').addEventListener('click',function(e){
   const rip=document.createElement('div');
   const size=120;rip.className='ripple';
@@ -415,46 +482,78 @@ document.getElementById('titleBtn').addEventListener('click',function(e){
   },750);
 });
 
-function wireZone(zoneId,inputId,fnameId,previewId,btnId){
+function wireZone(zoneId,inputId,fnameId,previewId,btnId,onChange){
   const zone=document.getElementById(zoneId),inp=document.getElementById(inputId);
   const fn=document.getElementById(fnameId),preview=document.getElementById(previewId);
   const btn=document.getElementById(btnId);
   preview.onerror=()=>{preview.style.display='none';};
-  function show(f){
-    fn.textContent=f.name;btn.disabled=false;
-    preview.src=URL.createObjectURL(f);preview.style.display='block';
+  function show(files){
+    if(!files.length)return;
+    fn.textContent=files.length>1?files.length+' files selected':files[0].name;
+    btn.disabled=false;
+    if(files.length===1){
+      preview.src=URL.createObjectURL(files[0]);preview.style.display='block';
+    }else{
+      preview.style.display='none';
+    }
+    if(onChange)onChange(files.length);
   }
-  inp.addEventListener('change',()=>{
-    const f=inp.files[0];if(!f)return;
-    show(f);
-  });
+  inp.addEventListener('change',()=>show(Array.from(inp.files)));
   zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('over');});
   zone.addEventListener('dragleave',()=>zone.classList.remove('over'));
   zone.addEventListener('drop',e=>{
     e.preventDefault();zone.classList.remove('over');
-    const f=e.dataTransfer.files[0];if(!f)return;
-    const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;
-    show(f);
+    const dropped=Array.from(e.dataTransfer.files);if(!dropped.length)return;
+    const list=inp.multiple?dropped:dropped.slice(0,1);
+    const dt=new DataTransfer();list.forEach(f=>dt.items.add(f));inp.files=dt.files;
+    show(list);
   });
 }
-wireZone('signZone','signFile','signFname','signPreview','signBtn');
+wireZone('signZone','signFile','signFname','signPreview','signBtn',n=>{
+  document.getElementById('signBtn').textContent=n>1?'Sign '+n+' Images \u2192 ZIP':'Sign & Embed Manifest';
+});
 wireZone('verifyZone','verifyFile','verifyFname','verifyPreview','verifyBtn');
 
+function showBatch(d){
+  document.getElementById('signInfo').style.display='none';
+  document.getElementById('batchInfo').style.display='flex';
+  document.getElementById('bi-signed').textContent=String(d.signed);
+  document.getElementById('bi-failed').textContent=String(d.failed);
+  const list=document.getElementById('bi-list');
+  list.textContent='';
+  (d.results||[]).forEach(r=>{
+    const row=document.createElement('div');
+    row.className=r.ok?'ok':'';
+    row.textContent=(r.ok?'\u2713 ':'\u2717 ')+r.name+(r.ok?'':' \u2014 '+r.error);
+    list.appendChild(row);
+  });
+}
+
 async function doSign(){
-  const file=document.getElementById('signFile').files[0];if(!file)return;
+  const files=Array.from(document.getElementById('signFile').files);if(!files.length)return;
   const btn=document.getElementById('signBtn'),proc=document.getElementById('signProc');
   const status=document.getElementById('signStatus'),info=document.getElementById('signInfo');
-  const ph=document.getElementById('signPlaceholder');
+  const batch=document.getElementById('batchInfo'),ph=document.getElementById('signPlaceholder');
+  const multi=files.length>1;
   btn.disabled=true;proc.classList.add('show');
-  status.className='status-badge';info.style.display='none';ph.style.display='flex';
+  status.className='status-badge';info.style.display='none';batch.style.display='none';ph.style.display='flex';
   const fd=new FormData();
-  fd.append('image',file);
+  if(multi){files.forEach(f=>fd.append('images',f));}else{fd.append('image',files[0]);}
   fd.append('source_type',document.getElementById('signSource').value);
   try{
-    const r=await fetch('/sign',{method:'POST',body:fd});
+    const r=await fetch(multi?'/sign-batch':'/sign',{method:'POST',body:fd});
     const d=await r.json();
     proc.classList.remove('show');
-    if(r.ok){
+    if(multi){
+      ph.style.display='none';
+      if(d.results)showBatch(d);
+      if(r.ok){
+        setStatus(status,'success','Archive ready \u2014 downloading ZIP...');
+        triggerDownload(d.download_url,d.zip);
+      }else{
+        setStatus(status,'error',d.error||'Batch failed');
+      }
+    }else if(r.ok){
       ph.style.display='none';info.style.display='flex';
       document.getElementById('si-schema').textContent='chain-of-trust/v2';
       document.getElementById('si-ts').textContent=new Date(d.timestamp).toLocaleString();
@@ -465,10 +564,8 @@ async function doSign(){
       document.getElementById('si-ledger').textContent=d.ledger;
       fillList(document.getElementById('si-notes-row'),document.getElementById('si-notes'),
         ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
-      setStatus(status,'success','Manifest embedded \u2014 downloading signed image...');
-      const a=document.createElement('a');
-      a.href='/download/'+d.filename;a.download=d.filename;
-      document.body.appendChild(a);a.click();document.body.removeChild(a);
+      setStatus(status,'success','Manifest embedded \u2014 downloading signed image (kept in gallery for '+Math.max(1,Math.round(d.expires_in/60))+' min)...');
+      triggerDownload(d.download_url,d.filename);
     }else{
       ph.style.display='none';
       setStatus(status,'error',d.error||'Unknown error');
@@ -478,6 +575,34 @@ async function doSign(){
     setStatus(status,'error','Request failed');
   }
   btn.disabled=false;
+}
+
+function renderVerify(d,status,elements){
+  elements.info.style.display='flex';
+  document.getElementById('vi-status').textContent=STATUS_LABELS[d.status]||d.status;
+  setSource(document.getElementById('vi-source'),d.source_type);
+  document.getElementById('vi-exif').textContent=d.exif?exifText(d.exif):'\u2014';
+  document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'\u2014';
+  document.getElementById('vi-author').textContent=d.author||'\u2014';
+  document.getElementById('vi-hash').textContent=d.pixel_hash||'\u2014';
+  const tamperRow=document.getElementById('vi-tamper-row');
+  const tilesRow=document.getElementById('vi-tiles-row');
+  tamperRow.style.display='none';tilesRow.style.display='none';
+  fillList(document.getElementById('vi-notes-row'),document.getElementById('vi-notes'),
+    ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
+  if(d.status==='VALID'){
+    setStatus(status,'valid','Image is authentic \u2014 pixels and signature verified.');
+  }else if(d.status==='TAMPERED'){
+    document.getElementById('vi-stored').textContent=d.stored_hash||'\u2014';
+    tamperRow.style.display='flex';
+    drawTiles(document.getElementById('vi-tiles'),d.changed_tiles||[],d.grid||3);
+    tilesRow.style.display='flex';
+    setStatus(status,'tampered','Pixel data has been modified since signing.');
+  }else if(d.status==='INVALID_SIGNATURE'){
+    setStatus(status,'tampered',d.message||'Signature is invalid.');
+  }else{
+    setStatus(status,'error',d.message||'Verification failed');
+  }
 }
 
 async function doVerify(){
@@ -498,145 +623,294 @@ async function doVerify(){
       btn.disabled=false;
       return;
     }
-    info.style.display='flex';
-    document.getElementById('vi-status').textContent=STATUS_LABELS[d.status]||d.status;
-    setSource(document.getElementById('vi-source'),d.source_type);
-    document.getElementById('vi-exif').textContent=d.exif?exifText(d.exif):'\u2014';
-    document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'\u2014';
-    document.getElementById('vi-author').textContent=d.author||'\u2014';
-    document.getElementById('vi-hash').textContent=d.pixel_hash||'\u2014';
-    const tamperRow=document.getElementById('vi-tamper-row');
-    const tilesRow=document.getElementById('vi-tiles-row');
-    tamperRow.style.display='none';tilesRow.style.display='none';
-    fillList(document.getElementById('vi-notes-row'),document.getElementById('vi-notes'),
-      ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
-    if(d.status==='VALID'){
-      setStatus(status,'valid','Image is authentic \u2014 pixels and signature verified.');
-    }else if(d.status==='TAMPERED'){
-      document.getElementById('vi-stored').textContent=d.stored_hash||'\u2014';
-      tamperRow.style.display='flex';
-      drawTiles(document.getElementById('vi-tiles'),d.changed_tiles||[],d.grid||3);
-      tilesRow.style.display='flex';
-      setStatus(status,'tampered','Pixel data has been modified since signing.');
-    }else if(d.status==='INVALID_SIGNATURE'){
-      setStatus(status,'tampered',d.message||'Signature is invalid.');
-    }else{
-      setStatus(status,'error',d.message||'Verification failed');
-    }
+    renderVerify(d,status,{info:info});
   }catch(e){
     proc.classList.remove('show');ph.style.display='none';
     setStatus(status,'error','Request failed');
   }
   btn.disabled=false;
 }
+
+function galButton(label){
+  const b=document.createElement('button');
+  b.className='mini-btn';b.textContent=label;
+  return b;
+}
+
+async function galVerify(item,button,result){
+  button.disabled=true;
+  result.className='gal-result';
+  try{
+    const r=await fetch('/gallery/'+item.id+'/verify',{method:'POST'});
+    const d=await r.json();
+    if(!r.ok){
+      result.className='gal-result error show';
+      result.textContent=d.error||'Verification failed';
+    }else{
+      const cls=d.status==='VALID'?'valid':(d.status==='TAMPERED'||d.status==='INVALID_SIGNATURE'?'tampered':'error');
+      result.className='gal-result '+cls+' show';
+      result.textContent=(STATUS_LABELS[d.status]||d.status)+' \u2014 '+d.message;
+    }
+  }catch(e){
+    result.className='gal-result error show';
+    result.textContent='Request failed';
+  }
+  button.disabled=false;
+}
+
+async function galRemove(item,row){
+  try{
+    const r=await fetch('/gallery/'+item.id,{method:'DELETE'});
+    if(r.ok){
+      row.remove();
+      if(!document.getElementById('galList').children.length){
+        const empty=document.getElementById('galEmpty');
+        empty.textContent='No signed images in this session yet.';
+        empty.style.display='block';
+      }
+    }
+  }catch(e){}
+}
+
+function galRow(item){
+  const row=document.createElement('div');row.className='gal-row';
+
+  const top=document.createElement('div');top.className='gal-top';
+  const name=document.createElement('div');name.className='gal-name';name.textContent=item.original_name;
+  const badge=document.createElement('span');setSource(badge,item.source_type);
+  top.appendChild(name);top.appendChild(badge);
+
+  const meta=document.createElement('div');meta.className='gal-meta';
+  [
+    new Date(item.created_at*1000).toLocaleString(),
+    'hash '+item.pixel_hash.slice(0,12)+'\u2026',
+    Math.max(1,Math.round(item.remaining/60))+' min left'
+  ].forEach(t=>{
+    const s=document.createElement('span');s.textContent=t;meta.appendChild(s);
+  });
+
+  const actions=document.createElement('div');actions.className='gal-actions';
+  const dl=document.createElement('a');
+  dl.className='mini-btn';dl.textContent='Download';dl.href=item.download_url;dl.download=item.filename;
+  const vf=galButton('Verify');
+  const rm=galButton('Remove');
+  actions.appendChild(dl);actions.appendChild(vf);actions.appendChild(rm);
+
+  const result=document.createElement('div');result.className='gal-result';
+
+  vf.addEventListener('click',()=>galVerify(item,vf,result));
+  rm.addEventListener('click',()=>galRemove(item,row));
+
+  row.appendChild(top);row.appendChild(meta);row.appendChild(actions);row.appendChild(result);
+  return row;
+}
+
+async function loadGallery(){
+  const list=document.getElementById('galList'),empty=document.getElementById('galEmpty');
+  list.textContent='';
+  empty.textContent='No signed images in this session yet.';
+  try{
+    const r=await fetch('/gallery');
+    const d=await r.json();
+    const items=d.items||[];
+    empty.style.display=items.length?'none':'block';
+    items.forEach(it=>list.appendChild(galRow(it)));
+  }catch(e){
+    empty.textContent='Could not load the gallery.';
+    empty.style.display='block';
+  }
+}
 </script>
 </body>
 </html>"""
 
 
-def save_upload(file_storage):
-    uid = uuid.uuid4().hex[:8]
-    original_name = secure_filename(file_storage.filename or "") or "image"
-    path = os.path.join(UPLOAD_FOLDER, f"{uid}_{original_name}")
-    file_storage.save(path)
-    return original_name, path
+def gallery_owner():
+    gid = session.get("gid")
+    if not gid:
+        gid = uuid.uuid4().hex
+        session["gid"] = gid
+    session.permanent = True
+    return gid
+
+
+def web_limited(cost=1):
+    info = ratelimit.check(f"ip:{request.remote_addr}", config.WEB_RATE_LIMIT, cost)
+    if info["allowed"]:
+        return None
+    return ratelimit.deny(info)
+
+
+def owned_row(item_id):
+    row = db.get_file(item_id)
+    if (
+        row is None
+        or row["kind"] != "image"
+        or row["owner_type"] != "session"
+        or row["owner_id"] != session.get("gid")
+        or row["expires_at"] <= time.time()
+    ):
+        return None
+    return row
+
+
+def gallery_item(row):
+    return {
+        "id": row["id"],
+        "filename": row["filename"],
+        "original_name": row["original_name"],
+        "source_type": row["source_type"] or "",
+        "pixel_hash": row["pixel_hash"] or "",
+        "created_at": row["created_at"],
+        "expires_at": row["expires_at"],
+        "remaining": max(int(row["expires_at"] - time.time()), 0),
+        "download_url": f"/download/{row['filename']}",
+    }
 
 
 @app.errorhandler(413)
 def too_large(_):
-    return jsonify({"error": "The file is too large. The limit is 20 MB."}), 413
+    request_mb = config.MAX_REQUEST_BYTES // (1024 * 1024)
+    file_mb = config.MAX_FILE_BYTES // (1024 * 1024)
+    return jsonify({
+        "error": f"The upload is too large. Limits: {request_mb} MB per request, {file_mb} MB per file."
+    }), 413
 
 
 @app.get("/")
 def index():
-    return render_template_string(HTML)
+    return Response(HTML, mimetype="text/html")
 
 
 @app.post("/sign")
 def sign():
+    denied = web_limited(1)
+    if denied:
+        return denied
+
     f = request.files.get("image")
     if f is None or not f.filename:
         return jsonify({"error": "No image uploaded"}), 400
 
     try:
         source_type = source_type_from_key(request.form.get("source_type", "camera_capture"))
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-
-    original_name, upload_path = save_upload(f)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     try:
-        result = sign_and_embed(
-            upload_path,
-            PRIVATE_KEY,
-            source_type=source_type,
-            original_name=original_name,
-            output_dir=SIGNED_FOLDER,
-        )
-        manifest = result["manifest"]
-        ledger = manifest["ledger"]
-        return jsonify({
-            "filename":    os.path.basename(result["output_path"]),
-            "pixel_hash":  manifest["integrity"]["pixelHash"],
-            "timestamp":   manifest["timestamp"],
-            "author":      manifest["author"],
-            "source_type": source_type_label(manifest["image"]["digitalSourceType"]),
-            "exif":        manifest["exif"],
-            "warnings":    result["warnings"],
-            "ledger":      f"{ledger['provider']} \u00b7 anchored" if ledger["anchored"] else "Not anchored",
-        })
-    except ImageError as e:
-        return jsonify({"error": str(e)}), 400
+        payload = service.sign_upload(f, source_type, "session", gallery_owner())
+    except ImageError as exc:
+        return jsonify({"error": str(exc)}), 400
     except Exception:
-        app.logger.exception("sign failed")
+        log.exception("sign failed")
         return jsonify({"error": "The image could not be signed because of a server error."}), 500
-    finally:
-        if os.path.exists(upload_path):
-            os.remove(upload_path)
+
+    payload["download_url"] = f"/download/{payload['filename']}"
+    return jsonify(payload)
+
+
+@app.post("/sign-batch")
+def sign_batch():
+    files = [f for f in request.files.getlist("images") if f and f.filename]
+    if not files:
+        return jsonify({"error": "No images uploaded"}), 400
+    if len(files) > config.MAX_BATCH_FILES:
+        return jsonify({"error": f"A batch can hold at most {config.MAX_BATCH_FILES} images."}), 400
+
+    denied = web_limited(len(files))
+    if denied:
+        return denied
+
+    try:
+        source_type = source_type_from_key(request.form.get("source_type", "camera_capture"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    try:
+        outcome = service.sign_batch(files, source_type, "session", gallery_owner())
+    except Exception:
+        log.exception("batch failed")
+        return jsonify({"error": "The batch could not be completed because of a server error."}), 500
+
+    if not outcome["signed"]:
+        return jsonify(outcome), 400
+
+    outcome["download_url"] = f"/download/{outcome['zip']}"
+    return jsonify(outcome)
 
 
 @app.post("/verify")
 def verify():
+    denied = web_limited(1)
+    if denied:
+        return denied
+
     f = request.files.get("image")
     if f is None or not f.filename:
         return jsonify({"error": "No image uploaded"}), 400
 
-    original_name, upload_path = save_upload(f)
+    try:
+        return jsonify(service.verify_upload(f))
+    except ImageError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        log.exception("verify failed")
+        return jsonify({"error": "The image could not be verified because of a server error."}), 500
+
+
+@app.get("/gallery")
+def gallery():
+    rows = db.list_files("session", gallery_owner(), kind="image")
+    return jsonify({"items": [gallery_item(r) for r in rows]})
+
+
+@app.post("/gallery/<item_id>/verify")
+def gallery_verify(item_id):
+    denied = web_limited(1)
+    if denied:
+        return denied
+
+    row = owned_row(item_id)
+    if row is None:
+        return jsonify({"error": "Item not found or expired"}), 404
 
     try:
-        result = verify_signed_image(upload_path, PUBLIC_KEY, original_name=original_name)
-        manifest = result.get("manifest") or {}
-        source_uri = (manifest.get("image") or {}).get("digitalSourceType")
-        payload = {
-            "status":      result["status"],
-            "message":     result["message"],
-            "pixel_hash":  (manifest.get("integrity") or {}).get("pixelHash", ""),
-            "timestamp":   manifest.get("timestamp", ""),
-            "author":      manifest.get("author", ""),
-            "source_type": source_type_label(source_uri) if source_uri else "",
-            "exif":        manifest.get("exif"),
-            "warnings":    result.get("warnings", []),
-        }
-        if result["status"] == "TAMPERED":
-            details = result.get("details", {})
-            payload["stored_hash"]   = details.get("stored_hash", "")
-            payload["current_hash"]  = details.get("current_hash", "")
-            payload["changed_tiles"] = details.get("changed_tiles", [])
-            payload["grid"]          = details.get("grid", 3)
-        return jsonify(payload)
-    except ImageError as e:
-        return jsonify({"error": str(e)}), 400
+        return jsonify(service.verify_stored(row))
+    except FileNotFoundError:
+        db.delete_file(row["id"])
+        return jsonify({"error": "The file is no longer available"}), 410
+    except ImageError as exc:
+        return jsonify({"error": str(exc)}), 400
     except Exception:
-        app.logger.exception("verify failed")
+        log.exception("gallery verify failed")
         return jsonify({"error": "The image could not be verified because of a server error."}), 500
-    finally:
-        if os.path.exists(upload_path):
-            os.remove(upload_path)
+
+
+@app.delete("/gallery/<item_id>")
+def gallery_delete(item_id):
+    row = owned_row(item_id)
+    if row is None:
+        return jsonify({"error": "Item not found or expired"}), 404
+    try:
+        os.remove(os.path.join(config.SIGNED_FOLDER, row["filename"]))
+    except OSError:
+        pass
+    db.delete_file(row["id"])
+    return jsonify({"status": "removed"})
 
 
 @app.get("/download/<filename>")
 def download(filename: str):
-    return send_from_directory(SIGNED_FOLDER, filename, as_attachment=True)
+    row = db.get_file_by_name(filename)
+    if (
+        row is None
+        or row["owner_type"] != "session"
+        or row["owner_id"] != session.get("gid")
+        or row["expires_at"] <= time.time()
+        or not os.path.exists(os.path.join(config.SIGNED_FOLDER, row["filename"]))
+    ):
+        return jsonify({"error": "File not found or expired"}), 404
+    return send_from_directory(config.SIGNED_FOLDER, row["filename"], as_attachment=True)
 
 
 if __name__ == "__main__":

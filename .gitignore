@@ -1,11 +1,13 @@
-# Environment
 .env
 
-# Keys — never commit private keys
 keys/*.pem
 keys/*.key
 
-# Python
+data/
+*.db
+*.db-wal
+*.db-shm
+
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -14,16 +16,13 @@ build/
 .venv/
 venv/
 
-# Test output
 .pytest_cache/
 .coverage
 htmlcov/
 
-# Signed output images
 *_signed.jpg
 *_signed.jpeg
 
-# Terraform
 *.tfvars
 !*.tfvars.example
 .terraform/
@@ -31,6 +30,5 @@ htmlcov/
 *.tfstate.backup
 .terraform.lock.hcl
 
-# OS
 .DS_Store
 Thumbs.db
