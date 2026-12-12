@@ -1,5 +1,3 @@
-"""Stage 2 - Build the JSON authenticity manifest."""
-
 import json
 import uuid
 from datetime import datetime, timezone
@@ -12,15 +10,44 @@ class DigitalSourceType:
     AI_GENERATED = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
 
 
+SOURCE_TYPE_CHOICES = {
+    "camera_capture": DigitalSourceType.CAMERA_CAPTURE,
+    "digitised_from_film": DigitalSourceType.DIGITISED_FROM_FILM,
+    "composite": DigitalSourceType.COMPOSITE,
+    "ai_generated": DigitalSourceType.AI_GENERATED,
+}
+
+SOURCE_TYPE_LABELS = {
+    DigitalSourceType.CAMERA_CAPTURE: "Camera Capture",
+    DigitalSourceType.DIGITISED_FROM_FILM: "Digitised from Film",
+    DigitalSourceType.COMPOSITE: "Composite",
+    DigitalSourceType.AI_GENERATED: "AI Generated",
+}
+
+
+def source_type_from_key(key: str) -> str:
+    try:
+        return SOURCE_TYPE_CHOICES[key]
+    except KeyError:
+        raise ValueError(f"Unknown source type: {key}")
+
+
+def source_type_label(uri: str) -> str:
+    return SOURCE_TYPE_LABELS.get(uri, "Unknown")
+
+
 def build_manifest(
     pixel_hash: str,
     signature: str,
     image_path: str,
     source_type: str = DigitalSourceType.CAMERA_CAPTURE,
     author: str = "chain-of-trust",
+    tiles: list = None,
+    key_fingerprint: str = None,
+    exif: dict = None,
 ) -> dict:
     return {
-        "schema": "chain-of-trust/v1",
+        "schema": "chain-of-trust/v2",
         "id": str(uuid.uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "author": author,
@@ -31,9 +58,13 @@ def build_manifest(
         "integrity": {
             "algorithm": "sha256",
             "pixelHash": pixel_hash,
+            "tileGrid": "3x3",
+            "tiles": tiles or [],
         },
+        "exif": exif or {"score": None, "grade": None, "flags": []},
         "signature": {
             "algorithm": "ecdsa-p256",
+            "keyFingerprint": key_fingerprint,
             "value": signature,
         },
         "ledger": {
