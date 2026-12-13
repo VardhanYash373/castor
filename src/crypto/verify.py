@@ -20,7 +20,12 @@ class VerifyResult:
     MANIFEST_CORRUPT = "MANIFEST_CORRUPT"
 
 
-def verify_image(image_path: str, manifest: dict, public_key_path: str) -> dict:
+def verify_image(
+    image_path: str,
+    manifest: dict,
+    public_key_path: str,
+    key_resolver=None,
+) -> dict:
     try:
         if manifest["schema"] != SCHEMA:
             raise KeyError("schema")
@@ -37,13 +42,18 @@ def verify_image(image_path: str, manifest: dict, public_key_path: str) -> dict:
             "details": {},
         }
 
-    public_key = load_public_key(public_key_path)
-    local_fingerprint = public_key_fingerprint(public_key)
+    default_key = load_public_key(public_key_path)
+    local_fingerprint = public_key_fingerprint(default_key)
 
-    if local_fingerprint != stored_fingerprint:
+    if stored_fingerprint == local_fingerprint:
+        signing_key = default_key
+    else:
+        signing_key = key_resolver(stored_fingerprint) if key_resolver else None
+
+    if signing_key is None:
         return {
             "status": VerifyResult.KEY_MISMATCH,
-            "message": "This image was signed with a different key than the one this verifier trusts.",
+            "message": "This image was signed with a key that is neither this verifier's key nor a registered signer.",
             "details": {
                 "manifest_key": stored_fingerprint,
                 "verifier_key": local_fingerprint,
@@ -55,7 +65,7 @@ def verify_image(image_path: str, manifest: dict, public_key_path: str) -> dict:
     )
 
     try:
-        public_key.verify(
+        signing_key.verify(
             base64.b64decode(signature),
             payload,
             ec.ECDSA(hashes.SHA256()),

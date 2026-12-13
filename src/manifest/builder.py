@@ -45,10 +45,12 @@ def build_manifest(
     tiles: list = None,
     key_fingerprint: str = None,
     exif: dict = None,
+    manifest_id: str = None,
+    qr: dict = None,
 ) -> dict:
     return {
         "schema": "chain-of-trust/v2",
-        "id": str(uuid.uuid4()),
+        "id": manifest_id or str(uuid.uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "author": author,
         "image": {
@@ -62,6 +64,7 @@ def build_manifest(
             "tiles": tiles or [],
         },
         "exif": exif or {"score": None, "grade": None, "flags": []},
+        "qr": qr or {"stamped": False, "url": None},
         "signature": {
             "algorithm": "ecdsa-p256",
             "keyFingerprint": key_fingerprint,
