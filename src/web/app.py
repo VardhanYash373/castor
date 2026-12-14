@@ -73,7 +73,8 @@ HTML = """<!DOCTYPE html>
   --font-title:'Bebas Neue',sans-serif;
   --font-body:'DM Sans',sans-serif;
 }
-body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:100vh;width:100vw}
+html,body{height:100%;width:100%}
+body{position:fixed;inset:0;background:var(--bg);font-family:var(--font-body);overflow:hidden}
 
 .page{position:absolute;inset:0;display:none;opacity:0;transition:opacity .4s}
 .page.active{display:flex;opacity:1}
@@ -90,7 +91,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .split-top.open{transform:translateY(-100%)}
 .split-bottom.open{transform:translateY(100%)}
 .title-wrap{
-  position:absolute;z-index:3;text-align:center;
+  position:absolute;z-index:3;text-align:center;max-width:100%;padding:0 16px;
   display:flex;flex-direction:column;align-items:center;gap:8px;
   cursor:pointer;user-select:none;
 }
@@ -114,24 +115,80 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   background-size:40px 40px;opacity:.5;z-index:1;
 }
 
-#p2{flex-direction:column;align-items:center;justify-content:center;background:var(--bg);gap:48px}
-.p2-title{font-family:var(--font-title);font-size:48px;color:var(--dark);letter-spacing:.05em;text-align:center}
-.p2-sub{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--mgrey);margin-top:4px;text-align:center}
-.hex-row{display:flex;gap:60px;align-items:center}
-.hex-btn{display:flex;flex-direction:column;align-items:center;gap:16px;cursor:pointer}
-.hex-shape{width:120px;height:138px;position:relative;transition:transform .25s cubic-bezier(.34,1.56,.64,1)}
-.hex-btn:hover .hex-shape{transform:scale(1.08)}
-.hex-shape svg{width:100%;height:100%}
-.hex-label{font-family:var(--font-title);font-size:28px;letter-spacing:.1em;color:var(--dark);transition:color .2s}
-.hex-btn:hover .hex-label{color:var(--orange)}
-.hex-desc{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mgrey);margin-top:-8px}
-
 .back-btn{
-  font-size:11px;letter-spacing:.15em;text-transform:uppercase;
-  color:var(--mgrey);cursor:pointer;border:none;background:none;
-  font-family:var(--font-body);display:flex;align-items:center;gap:6px;transition:color .2s;
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;
+  border:none;background:none;padding:0;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;transition:transform .2s cubic-bezier(.34,1.56,.64,1);
 }
-.back-btn:hover{color:var(--orange)}
+.back-btn svg{width:34px;height:39px;display:block}
+.back-btn:hover{transform:scale(1.12)}
+.back-btn:active{transform:scale(.95)}
+
+#p2{
+  --hw:min(52vw,32vh);--cw:1.75;--ch:2.165;
+  flex-direction:column;align-items:center;justify-content:center;
+  background:var(--bg);overflow:hidden;
+}
+#p2::before{
+  content:'';position:absolute;inset:0;z-index:0;opacity:.5;pointer-events:none;
+  background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 150 173.2'><defs><path id='h' d='M25 0h50l25 43.3-25 43.3h-50l-25-43.3z'/></defs><g fill='none' stroke='%23e8611a' stroke-width='3' stroke-linejoin='round'><use href='%23h' x='0' y='-43.3'/><use href='%23h' x='0' y='43.3'/><use href='%23h' x='0' y='129.9'/><use href='%23h' x='150' y='-43.3'/><use href='%23h' x='150' y='43.3'/><use href='%23h' x='150' y='129.9'/><use href='%23h' x='75' y='-86.6'/><use href='%23h' x='75' y='0'/><use href='%23h' x='75' y='86.6'/><use href='%23h' x='75' y='173.2'/><use href='%23h' x='-75' y='-86.6'/><use href='%23h' x='-75' y='0'/><use href='%23h' x='-75' y='86.6'/><use href='%23h' x='-75' y='173.2'/></g></svg>");
+  background-repeat:repeat;
+  background-size:calc(var(--hw)*1.5) calc(var(--hw)*1.732);
+  background-position:calc(50% + var(--hw)*(.75 - .5*var(--cw))) calc(50% + var(--hw)*(.866 - .5*var(--ch)));
+}
+.p2-back{position:absolute;top:16px;left:16px;z-index:3}
+
+.hex-cluster{position:relative;z-index:1;flex-shrink:0;width:calc(var(--hw)*var(--cw));height:calc(var(--hw)*var(--ch))}
+.hex-btn{
+  position:absolute;width:var(--hw);height:calc(var(--hw)*.866);
+  left:calc(var(--hw)*var(--x));top:calc(var(--hw)*var(--y));
+  border:none;background:none;padding:0;cursor:pointer;font-family:inherit;
+  -webkit-tap-highlight-color:transparent;outline:none;
+}
+.hb-title{--x:.75;--y:0;cursor:default}
+.hb-sign{--x:0;--y:.433}
+.hb-verify{--x:.75;--y:.866}
+.hb-gallery{--x:0;--y:1.299}
+button.hex-btn:hover,button.hex-btn:focus-visible{z-index:2}
+.hex-face{
+  position:absolute;inset:2.5%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:calc(var(--hw)*.02);color:#fff;background:var(--dark);--key:var(--dark);
+  clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);
+  transition:transform .25s cubic-bezier(.34,1.56,.64,1),background .2s;
+}
+.hb-sign .hex-face{background:var(--orange);--key:var(--orange)}
+button.hex-btn:hover .hex-face,button.hex-btn:focus-visible .hex-face{transform:scale(1.06);background:var(--orange-d);--key:var(--orange-d)}
+button.hex-btn:active .hex-face{transform:scale(1.02)}
+.hex-label{
+  font-family:var(--font-title);font-size:max(18px,calc(var(--hw)*.13));letter-spacing:.1em;
+  line-height:1;color:#fff;margin-top:calc(var(--hw)*.02);
+}
+.hex-desc{
+  font-size:max(8px,calc(var(--hw)*.05));letter-spacing:.1em;text-transform:uppercase;
+  color:#fff;text-align:center;line-height:1.2;max-width:72%;
+}
+.hex-ico{width:calc(var(--hw)*.27);height:calc(var(--hw)*.27);margin-top:calc(var(--hw)*.03);display:block}
+
+.hb-title .hex-face{background:var(--orange);gap:calc(var(--hw)*.03)}
+.hb-title .hex-face::before{
+  content:'';position:absolute;inset:3.5%;background:#fff;z-index:0;
+  clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);
+}
+.hb-title .hex-face>*{position:relative;z-index:1}
+.p2-title{
+  font-family:var(--font-title);font-size:max(30px,calc(var(--hw)*.21));color:var(--dark);
+  letter-spacing:.05em;line-height:1;
+}
+.p2-sub{
+  font-size:max(8px,calc(var(--hw)*.045));letter-spacing:.14em;text-transform:uppercase;
+  color:var(--mgrey);text-align:center;line-height:1.3;max-width:70%;
+}
+
+@media (min-aspect-ratio:5/4){
+  #p2{--hw:min(30vw,44vh,420px);--cw:2.5;--ch:1.732}
+  #p2 .hb-gallery{--x:1.5;--y:.433}
+  .p2-back{top:24px;left:24px}
+}
 
 #p3a,#p3b,#p3c{flex-direction:column;background:var(--bg)}
 .p3-header{
@@ -141,8 +198,8 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .p3-mode{font-family:var(--font-title);font-size:32px;letter-spacing:.06em;color:var(--dark)}
 .p3-dot{width:8px;height:8px;border-radius:50%;background:var(--orange);flex-shrink:0}
 .p3-hint{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mgrey);margin-left:auto}
-.p3-body{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--lgrey);overflow:hidden}
-.p3-col{background:var(--bg);padding:32px;display:flex;flex-direction:column;gap:20px;overflow-y:auto}
+.p3-body{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--lgrey);overflow:hidden}
+.p3-col{background:var(--bg);padding:32px;display:flex;flex-direction:column;gap:20px;overflow-y:auto;min-width:0}
 .col-label{
   font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:var(--mgrey);
   display:flex;align-items:center;gap:8px;
@@ -152,7 +209,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .drop-zone{
   flex:1;min-height:200px;border:1.5px dashed #ddd;border-radius:8px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:12px;cursor:pointer;transition:border-color .2s,background .2s;position:relative;
+  gap:12px;cursor:pointer;transition:border-color .2s,background .2s;position:relative;padding:12px;
 }
 .drop-zone:hover,.drop-zone.over{border-color:var(--orange);background:rgba(232,97,26,.03)}
 .drop-zone input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
@@ -161,7 +218,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .dz-icon-inner{width:20px;height:20px;background:var(--lgrey);border-radius:3px}
 .dz-text{font-size:13px;color:var(--mgrey);text-align:center;line-height:1.5}
 .dz-text strong{color:var(--orange);font-weight:500}
-.dz-fname{font-size:12px;color:var(--dark);font-weight:500;text-align:center}
+.dz-fname{font-size:12px;color:var(--dark);font-weight:500;text-align:center;word-break:break-all}
 .img-preview{width:100%;border-radius:6px;object-fit:contain;max-height:220px;border:1px solid var(--lgrey);display:none}
 
 .field{display:flex;flex-direction:column;gap:6px}
@@ -226,12 +283,12 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .spinner{width:14px;height:14px;border:2px solid var(--lgrey);border-top-color:var(--orange);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-.gal-body{flex:1;overflow-y:auto;padding:32px;display:flex;flex-direction:column;gap:12px;background:var(--bg)}
+.gal-body{flex:1;min-height:0;overflow-y:auto;padding:32px;display:flex;flex-direction:column;gap:12px;background:var(--bg)}
 .gal-empty{font-size:13px;color:var(--mgrey);text-align:center;padding:60px 0;display:none}
 .gal-row{border:1px solid var(--lgrey);border-radius:8px;padding:16px 20px;display:flex;flex-direction:column;gap:10px;transition:border-color .2s}
 .gal-row:hover{border-color:var(--orange)}
 .gal-top{display:flex;align-items:center;gap:16px}
-.gal-name{font-size:14px;font-weight:500;color:var(--dark);word-break:break-all;flex:1}
+.gal-name{font-size:14px;font-weight:500;color:var(--dark);word-break:break-all;flex:1;min-width:0}
 .gal-meta{font-size:11px;letter-spacing:.05em;color:var(--mgrey);display:flex;gap:18px;flex-wrap:wrap}
 .gal-actions{display:flex;gap:8px;flex-wrap:wrap}
 .mini-btn{
@@ -247,9 +304,35 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .gal-result.valid{background:rgba(46,160,67,.08);border:1px solid rgba(46,160,67,.2);color:#1a7f37}
 .gal-result.tampered{background:rgba(231,76,60,.08);border:1px solid rgba(231,76,60,.2);color:#c0392b}
 .gal-result.error{background:rgba(232,97,26,.08);border:1px solid rgba(232,97,26,.2);color:var(--orange-d)}
+
+@media (max-width:820px){
+  .p3-header{padding:12px 16px;gap:12px}
+  .p3-mode{font-size:26px}
+  .p3-hint{display:none}
+  .back-btn svg{width:30px;height:34px}
+  .p3-body{grid-template-columns:1fr;grid-auto-rows:min-content;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .p3-col{padding:20px 16px;overflow:visible}
+  .drop-zone{flex:none;min-height:150px}
+  .gal-body{padding:16px}
+  .gal-row{padding:14px}
+  .gal-top{flex-wrap:wrap;gap:8px}
+}
+@media (max-width:480px){
+  .app-sub{font-size:11px;letter-spacing:.14em}
+  .p2-back{top:12px;left:12px}
+}
 </style>
 </head>
 <body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="backIcon" viewBox="0 0 100 115">
+      <polygon points="50,4 97,31 97,85 50,111 3,84 3,31" fill="#e8611a" stroke="#000" stroke-width="5" stroke-linejoin="round"/>
+      <polygon points="22,58 68,31 68,86" fill="#fff" stroke="#000" stroke-width="5" stroke-linejoin="round"/>
+    </symbol>
+  </defs>
+</svg>
 
 <div class="page active" id="p1">
   <div class="bg-grid"></div>
@@ -263,55 +346,54 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 </div>
 
 <div class="page" id="p2">
-  <button class="back-btn" style="position:absolute;top:24px;left:24px" onclick="goTo('p1')">&#8592; back</button>
-  <div>
-    <div class="p2-title">CASTOR</div>
-    <div class="p2-sub">Choose an action</div>
-  </div>
-  <div class="hex-row">
-    <div class="hex-btn" onclick="goTo('p3a')">
-      <div class="hex-shape">
-        <svg viewBox="0 0 120 138" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <polygon points="60,4 116,34 116,104 60,134 4,104 4,34" fill="#1c1c1c"/>
-          <rect x="42" y="68" width="36" height="28" rx="4" fill="white" opacity=".9"/>
-          <path d="M48 68V58a12 12 0 0 1 24 0v10" stroke="white" stroke-width="3" stroke-linecap="round" fill="none" opacity=".9"/>
-          <circle cx="60" cy="82" r="4" fill="#1c1c1c"/>
-        </svg>
+  <button class="back-btn p2-back" aria-label="Back" onclick="goTo('p1')"><svg><use href="#backIcon"/></svg></button>
+  <div class="hex-cluster">
+    <div class="hex-btn hb-title">
+      <div class="hex-face">
+        <span class="p2-title">CASTOR</span>
+        <span class="p2-sub">Choose an action</span>
       </div>
-      <div class="hex-label">SIGN</div>
-      <div class="hex-desc">Embed manifest</div>
     </div>
-    <div class="hex-btn" onclick="goTo('p3b')">
-      <div class="hex-shape">
-        <svg viewBox="0 0 120 138" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <polygon points="60,4 116,34 116,104 60,134 4,104 4,34" fill="#e8611a"/>
-          <rect x="42" y="68" width="36" height="28" rx="4" fill="white" opacity=".9"/>
-          <path d="M48 68V58a12 12 0 0 1 24 0" stroke="white" stroke-width="3" stroke-linecap="round" fill="none" opacity=".9"/>
-          <circle cx="60" cy="82" r="4" fill="#e8611a"/>
+    <button class="hex-btn hb-sign" onclick="goTo('p3a')">
+      <span class="hex-face">
+        <span class="hex-label">SIGN</span>
+        <span class="hex-desc">Embed manifest</span>
+        <svg class="hex-ico" viewBox="0 0 60 60" fill="none">
+          <path d="M19 27V17a11 11 0 0 1 22 0v3" stroke="#fdeee4" stroke-width="4.5" stroke-linecap="round"/>
+          <rect x="11" y="27" width="38" height="28" rx="4" fill="#fdeee4"/>
+          <circle cx="30" cy="41" r="4" style="fill:var(--key)"/>
         </svg>
-      </div>
-      <div class="hex-label">VERIFY</div>
-      <div class="hex-desc">Check authenticity</div>
-    </div>
-    <div class="hex-btn" onclick="goTo('p3c')">
-      <div class="hex-shape">
-        <svg viewBox="0 0 120 138" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <polygon points="60,4 116,34 116,104 60,134 4,104 4,34" fill="#1c1c1c"/>
-          <rect x="43" y="53" width="15" height="15" rx="2" fill="white" opacity=".9"/>
-          <rect x="62" y="53" width="15" height="15" rx="2" fill="#e8611a"/>
-          <rect x="43" y="72" width="15" height="15" rx="2" fill="white" opacity=".9"/>
-          <rect x="62" y="72" width="15" height="15" rx="2" fill="white" opacity=".9"/>
+      </span>
+    </button>
+    <button class="hex-btn hb-verify" onclick="goTo('p3b')">
+      <span class="hex-face">
+        <span class="hex-label">VERIFY</span>
+        <span class="hex-desc">Check authenticity</span>
+        <svg class="hex-ico" viewBox="0 0 60 60" fill="none">
+          <path d="M19 27V19a11 11 0 0 1 22 0v8" stroke="#ececec" stroke-width="4.5" stroke-linecap="round"/>
+          <rect x="11" y="27" width="38" height="28" rx="4" fill="#ececec"/>
+          <circle cx="30" cy="41" r="4" style="fill:var(--key)"/>
         </svg>
-      </div>
-      <div class="hex-label">GALLERY</div>
-      <div class="hex-desc">Recently signed</div>
-    </div>
+      </span>
+    </button>
+    <button class="hex-btn hb-gallery" onclick="goTo('p3c')">
+      <span class="hex-face">
+        <span class="hex-label">GALLERY</span>
+        <span class="hex-desc">Recently signed</span>
+        <svg class="hex-ico" viewBox="0 0 60 60">
+          <rect x="8" y="8" width="20" height="20" rx="3" fill="#ececec"/>
+          <rect x="32" y="8" width="20" height="20" rx="3" fill="#e8611a"/>
+          <rect x="8" y="32" width="20" height="20" rx="3" fill="#ececec"/>
+          <rect x="32" y="32" width="20" height="20" rx="3" fill="#ececec"/>
+        </svg>
+      </span>
+    </button>
   </div>
 </div>
 
 <div class="page" id="p3a" style="flex-direction:column">
   <div class="p3-header">
-    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
+    <button class="back-btn" aria-label="Back" onclick="goTo('p2')"><svg><use href="#backIcon"/></svg></button>
     <div class="p3-dot"></div>
     <div class="p3-mode">SIGN IMAGE</div>
     <div class="p3-hint">ECDSA P-256 &middot; SHA-256 &middot; XMP</div>
@@ -369,7 +451,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 
 <div class="page" id="p3b" style="flex-direction:column">
   <div class="p3-header">
-    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
+    <button class="back-btn" aria-label="Back" onclick="goTo('p2')"><svg><use href="#backIcon"/></svg></button>
     <div class="p3-dot"></div>
     <div class="p3-mode">VERIFY IMAGE</div>
     <div class="p3-hint">Re-hash &middot; Compare &middot; Authenticate</div>
@@ -417,7 +499,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 
 <div class="page" id="p3c" style="flex-direction:column">
   <div class="p3-header">
-    <button class="back-btn" onclick="goTo('p2')">&#8592;</button>
+    <button class="back-btn" aria-label="Back" onclick="goTo('p2')"><svg><use href="#backIcon"/></svg></button>
     <div class="p3-dot"></div>
     <div class="p3-mode">GALLERY</div>
     <div class="p3-hint">This session &middot; files expire automatically</div>
