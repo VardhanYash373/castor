@@ -46,6 +46,42 @@ CREATE INDEX IF NOT EXISTS idx_signed_files_owner
 
 CREATE INDEX IF NOT EXISTS idx_signed_files_expiry
     ON signed_files (expires_at);
+
+CREATE TABLE IF NOT EXISTS signers (
+    id TEXT PRIMARY KEY,
+    owner_key_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    organisation TEXT NOT NULL,
+    role TEXT NOT NULL,
+    fingerprint TEXT NOT NULL UNIQUE,
+    public_pem TEXT NOT NULL,
+    key_path TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    revoked_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_signers_owner
+    ON signers (owner_key_id, created_at);
+
+CREATE TABLE IF NOT EXISTS records (
+    manifest_id TEXT PRIMARY KEY,
+    signer_id TEXT,
+    signer_name TEXT,
+    organisation TEXT NOT NULL,
+    role TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    signed_at TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    pixel_hash TEXT NOT NULL,
+    exif_score INTEGER,
+    ledger TEXT NOT NULL,
+    qr_stamped INTEGER NOT NULL,
+    original_name TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_records_created
+    ON records (created_at);
 """
 
 
@@ -253,3 +289,97 @@ def all_files():
     with connection() as conn:
         rows = conn.execute("SELECT id, filename, created_at FROM signed_files").fetchall()
     return [dict(r) for r in rows]
+
+
+def add_signer(owner_key_id, signer_id, name, organisation, role, fingerprint, public_pem, key_path):
+    row = {
+        "id": signer_id,
+        "owner_key_id": owner_key_id,
+        "name": name,
+        "organisation": organisation,
+        "role": role,
+        "fingerprint": fingerprint,
+        "public_pem": public_pem,
+        "key_path": key_path,
+        "created_at": time.time(),
+        "revoked_at": None,
+    }
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO signers (id, owner_key_id, name, organisation, role, fingerprint, "
+            "public_pem, key_path, created_at, revoked_at) "
+            "VALUES (:id, :owner_key_id, :name, :organisation, :role, :fingerprint, "
+            ":public_pem, :key_path, :created_at, :revoked_at)",
+            row,
+        )
+    return row
+
+
+def get_signer(signer_id):
+    with connection() as conn:
+        row = conn.execute("SELECT * FROM signers WHERE id = ?", (signer_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_signer_by_fingerprint(fingerprint):
+    with connection() as conn:
+        row = conn.execute("SELECT * FROM signers WHERE fingerprint = ?", (fingerprint,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_signers(owner_key_id=None):
+    with connection() as conn:
+        if owner_key_id is None:
+            rows = conn.execute("SELECT * FROM signers ORDER BY created_at").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM signers WHERE owner_key_id = ? ORDER BY created_at",
+                (owner_key_id,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_signers(owner_key_id):
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM signers WHERE owner_key_id = ? AND revoked_at IS NULL",
+            (owner_key_id,),
+        ).fetchone()
+    return row["n"]
+
+
+def revoke_signer(signer_id):
+    with connection() as conn:
+        cur = conn.execute(
+            "UPDATE signers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (time.time(), signer_id),
+        )
+        return cur.rowcount > 0
+
+
+def add_record(record):
+    row = dict(record)
+    row["created_at"] = time.time()
+    with connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO records (manifest_id, signer_id, signer_name, organisation, role, "
+            "fingerprint, signed_at, source_type, pixel_hash, exif_score, ledger, qr_stamped, "
+            "original_name, created_at) "
+            "VALUES (:manifest_id, :signer_id, :signer_name, :organisation, :role, :fingerprint, "
+            ":signed_at, :source_type, :pixel_hash, :exif_score, :ledger, :qr_stamped, "
+            ":original_name, :created_at)",
+            row,
+        )
+    return row
+
+
+def get_record(manifest_id):
+    with connection() as conn:
+        row = conn.execute("SELECT * FROM records WHERE manifest_id = ?", (manifest_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def purge_records(older_than):
+    with connection() as conn:
+        cur = conn.execute("DELETE FROM records WHERE created_at < ?", (older_than,))
+        return cur.rowcount

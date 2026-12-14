@@ -2,6 +2,7 @@
 
 keys/*.pem
 keys/*.key
+keys/signers/
 
 data/
 *.db

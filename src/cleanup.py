@@ -43,7 +43,14 @@ def _sweep(folder, cutoff, keep):
 
 def purge(now=None):
     now = time.time() if now is None else now
-    stats = {"expired": 0, "missing": 0, "orphans": 0, "uploads": 0, "rate_windows": 0}
+    stats = {
+        "expired": 0,
+        "missing": 0,
+        "orphans": 0,
+        "uploads": 0,
+        "rate_windows": 0,
+        "records": 0,
+    }
 
     for row in db.expired_files(now):
         _remove(os.path.join(config.SIGNED_FOLDER, row["filename"]))
@@ -62,6 +69,9 @@ def purge(now=None):
     stats["orphans"] = _sweep(config.SIGNED_FOLDER, now - config.ORPHAN_GRACE, known)
     stats["uploads"] = _sweep(config.UPLOAD_FOLDER, now - config.UPLOAD_MAX_AGE, set())
     stats["rate_windows"] = db.purge_rate_limits(int(now) - 3600)
+
+    if config.RECORD_DAYS > 0:
+        stats["records"] = db.purge_records(now - config.RECORD_DAYS * 86400)
 
     if any(stats.values()):
         log.info("cleanup: %s", stats)

@@ -1,7 +1,9 @@
 import os
+import uuid
 import tempfile
+import subprocess
 
-from src.crypto.formats import inspect_image, output_extension, write_png
+from src.crypto.formats import NATIVE_FORMATS, inspect_image, output_extension, write_png
 from src.crypto.sign import sign_image
 from src.crypto.verify import verify_image, VerifyResult
 from src.manifest.builder import build_manifest, DigitalSourceType, source_type_from_key
@@ -12,6 +14,9 @@ from src.manifest.embed import (
     ManifestCorrupt,
 )
 from src.manifest.exif_score import score_exif
+from src.manifest.qr import prepare_canvas, stamp_qr
+
+QR_TOO_SMALL = "The image is too small for a QR code (shortest side under 240 px), so none was stamped."
 
 
 def conversion_warnings(info: dict) -> list:
@@ -26,6 +31,68 @@ def conversion_warnings(info: dict) -> list:
     return []
 
 
+def _temp_path(suffix: str, temp_paths: list) -> str:
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    temp_paths.append(path)
+    return path
+
+
+def _save_stamped(canvas, fmt: str, path: str):
+    if fmt == "JPEG":
+        canvas.convert("RGB").save(path, "JPEG", quality=95, subsampling=0)
+    elif fmt == "TIFF":
+        canvas.save(path, "TIFF", compression="tiff_lzw")
+    elif fmt == "WEBP":
+        canvas.save(path, "WEBP", lossless=True)
+    else:
+        canvas.save(path, "PNG")
+
+
+def _copy_exif(source: str, target: str):
+    try:
+        subprocess.run(
+            [
+                "exiftool",
+                "-TagsFromFile",
+                source,
+                "-EXIF:All",
+                "-Orientation#=1",
+                "-ThumbnailImage=",
+                "-overwrite_original",
+                target,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _prepare_work_file(image_path: str, info: dict, qr_url, temp_paths: list):
+    warning = None
+
+    if qr_url:
+        canvas = prepare_canvas(image_path)
+        stamped, ok = stamp_qr(canvas, qr_url)
+        if ok:
+            fmt = info["format"] if info["native"] else "PNG"
+            suffix = NATIVE_FORMATS[fmt] if info["native"] else ".png"
+            path = _temp_path(suffix, temp_paths)
+            _save_stamped(stamped, fmt, path)
+            _copy_exif(image_path, path)
+            return path, True, None
+        warning = QR_TOO_SMALL
+
+    if not info["native"]:
+        path = _temp_path(".png", temp_paths)
+        write_png(image_path, path)
+        return path, False, warning
+
+    return image_path, False, warning
+
+
 def sign_and_embed(
     image_path: str,
     private_key_path: str,
@@ -34,6 +101,7 @@ def sign_and_embed(
     source_type: str = DigitalSourceType.CAMERA_CAPTURE,
     original_name: str = None,
     output_dir: str = None,
+    qr_base_url: str = None,
 ) -> dict:
     image_path = os.path.abspath(image_path)
     private_key_path = os.path.abspath(private_key_path)
@@ -52,37 +120,47 @@ def sign_and_embed(
 
     exif = score_exif(image_path)
 
-    signed = sign_image(image_path, private_key_path, source_type, exif["score"])
+    manifest_id = str(uuid.uuid4())
+    qr_url = f"{qr_base_url.rstrip('/')}/r/{manifest_id}" if qr_base_url else None
 
-    manifest = build_manifest(
-        pixel_hash=signed["pixel_hash"],
-        signature=signed["signature"],
-        image_path=display_name,
-        source_type=source_type,
-        author=author,
-        tiles=signed["tiles"],
-        key_fingerprint=signed["key_fingerprint"],
-        exif={"score": exif["score"], "grade": exif["grade"], "flags": exif["flags"]},
-    )
+    temp_paths = []
+    try:
+        work_path, stamped, qr_warning = _prepare_work_file(
+            image_path, info, qr_url, temp_paths
+        )
 
-    if info["native"]:
-        out = embed_manifest(image_path, manifest, output_path=output_path)
-    else:
-        fd, intermediate = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        try:
-            write_png(image_path, intermediate)
-            out = embed_manifest(intermediate, manifest, output_path=output_path)
-        finally:
-            if os.path.exists(intermediate):
-                os.remove(intermediate)
+        signed = sign_image(work_path, private_key_path, source_type, exif["score"])
+
+        manifest = build_manifest(
+            pixel_hash=signed["pixel_hash"],
+            signature=signed["signature"],
+            image_path=display_name,
+            source_type=source_type,
+            author=author,
+            tiles=signed["tiles"],
+            key_fingerprint=signed["key_fingerprint"],
+            exif={"score": exif["score"], "grade": exif["grade"], "flags": exif["flags"]},
+            manifest_id=manifest_id,
+            qr={"stamped": stamped, "url": qr_url if stamped else None},
+        )
+
+        out = embed_manifest(work_path, manifest, output_path=output_path)
+    finally:
+        for path in temp_paths:
+            if os.path.exists(path):
+                os.remove(path)
+
+    warnings = info["warnings"] + conversion_warnings(info)
+    if qr_warning:
+        warnings.append(qr_warning)
 
     print(f"[pipeline] Done. Signed image -> {out}")
     return {
         "output_path": out,
         "manifest": manifest,
-        "warnings": info["warnings"] + conversion_warnings(info),
+        "warnings": warnings,
         "source_format": info["format"],
+        "qr_stamped": stamped,
     }
 
 
@@ -90,6 +168,7 @@ def verify_signed_image(
     image_path: str,
     public_key_path: str,
     original_name: str = None,
+    key_resolver=None,
 ) -> dict:
     image_path = os.path.abspath(image_path)
     public_key_path = os.path.abspath(public_key_path)
@@ -118,7 +197,7 @@ def verify_signed_image(
             "warnings": info["warnings"],
         }
 
-    result = verify_image(image_path, manifest, public_key_path)
+    result = verify_image(image_path, manifest, public_key_path, key_resolver)
     result["manifest"] = manifest
     result["warnings"] = info["warnings"]
     print(f"[pipeline] Result: {result['status']} - {result['message']}")

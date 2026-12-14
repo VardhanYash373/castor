@@ -11,8 +11,11 @@ from src import config, db, service, cleanup, ratelimit
 from src.api import bp as api_bp
 from src.crypto.formats import ImageError
 from src.manifest.builder import source_type_from_key
+from src.web import record_page
 
 log = logging.getLogger("castor.web")
+
+TRUE_VALUES = {"1", "true", "yes", "on"}
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret")
@@ -148,6 +151,8 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
   font-family:var(--font-body);font-size:13px;color:var(--dark);cursor:pointer;transition:border-color .2s;
 }
 .select:hover,.select:focus{border-color:var(--orange);outline:none}
+.check{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--dark);cursor:pointer;line-height:1.4}
+.check input{accent-color:var(--orange);width:16px;height:16px;flex-shrink:0}
 
 .action-btn{
   padding:14px;border:none;border-radius:6px;background:var(--dark);color:#fff;
@@ -166,6 +171,8 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
 .info-list{display:flex;flex-direction:column;gap:4px}
 .info-list div{font-size:12px;color:var(--orange-d);line-height:1.4}
 .info-list div.ok{color:var(--dark)}
+.link{color:var(--orange-d);font-size:13px;word-break:break-all;text-decoration:none}
+.link:hover{text-decoration:underline}
 .info-placeholder{flex:1;display:flex;flex-direction:column;gap:10px;justify-content:center}
 .ph-bar{height:12px;background:var(--lgrey);border-radius:3px;animation:ph-pulse 1.5s ease-in-out infinite}
 .ph-bar:nth-child(2){width:70%}
@@ -308,6 +315,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
           <option value="ai_generated">AI Generated</option>
         </select>
       </div>
+      <label class="check"><input type="checkbox" id="signQr" checked><span>Stamp a QR code in the corner that links to the signature record</span></label>
       <div class="processing" id="signProc"><div class="spinner"></div>Signing...</div>
       <button class="action-btn" id="signBtn" disabled onclick="doSign()">Sign &amp; Embed Manifest</button>
     </div>
@@ -319,12 +327,14 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
       <div class="info-panel" id="signInfo" style="display:none">
         <div class="info-row"><div class="info-label">Schema</div><div class="info-value" id="si-schema">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Timestamp</div><div class="info-value" id="si-ts">&mdash;</div></div>
-        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="si-author">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Signed By</div><div class="info-value" id="si-signer">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Source Type</div><div class="info-value"><span class="src-badge" id="si-source">&mdash;</span></div></div>
         <div class="info-row"><div class="info-label">EXIF Authenticity</div><div class="info-value" id="si-exif">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">QR Code</div><div class="info-value" id="si-qr">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Algorithm</div><div class="info-value">ECDSA P-256 &middot; SHA-256</div></div>
         <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="si-hash">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Ledger</div><div class="info-value" id="si-ledger">&mdash;</div></div>
+        <div class="info-row" id="si-record-row" style="display:none"><div class="info-label">Record</div><div class="info-value"><a class="link" id="si-record" target="_blank" rel="noopener"></a></div></div>
         <div class="info-row" id="si-notes-row" style="display:none"><div class="info-label">Notes</div><div class="info-list" id="si-notes"></div></div>
       </div>
       <div class="info-panel" id="batchInfo" style="display:none">
@@ -364,10 +374,10 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
       </div>
       <div class="info-panel" id="verifyInfo" style="display:none">
         <div class="info-row"><div class="info-label">Status</div><div class="info-value" id="vi-status">&mdash;</div></div>
+        <div class="info-row"><div class="info-label">Signed By</div><div class="info-value" id="vi-signer">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Source Type</div><div class="info-value"><span class="src-badge" id="vi-source">&mdash;</span></div></div>
         <div class="info-row"><div class="info-label">EXIF Authenticity</div><div class="info-value" id="vi-exif">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Signed At</div><div class="info-value" id="vi-ts">&mdash;</div></div>
-        <div class="info-row"><div class="info-label">Author</div><div class="info-value" id="vi-author">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="vi-hash">&mdash;</div></div>
         <div class="info-row" id="vi-tamper-row" style="display:none">
           <div class="info-label">Expected Hash</div><div class="info-value mono" id="vi-stored">&mdash;</div>
@@ -376,6 +386,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
           <div class="info-label">Changed Regions (3 &times; 3)</div>
           <div class="tile-grid" id="vi-tiles"></div>
         </div>
+        <div class="info-row" id="vi-record-row" style="display:none"><div class="info-label">Record</div><div class="info-value"><a class="link" id="vi-record" target="_blank" rel="noopener"></a></div></div>
         <div class="info-row" id="vi-notes-row" style="display:none"><div class="info-label">Notes</div><div class="info-list" id="vi-notes"></div></div>
       </div>
       <div class="status-badge" id="verifyStatus"></div>
@@ -439,6 +450,21 @@ function fillList(row,box,items){
 function exifText(e){
   if(!e||e.score===null||e.score===undefined)return 'Unavailable';
   return e.score+' / 100 \u00b7 '+e.grade;
+}
+
+function signerText(s){
+  if(!s)return '\u2014';
+  if(!s.name)return 'Unnamed signer (default key)';
+  const parts=[s.name,s.organisation,s.role].filter(Boolean).join(' \u00b7 ');
+  return parts+(s.revoked?' (revoked)':'');
+}
+
+function setRecord(row,anchor,url){
+  if(url){
+    anchor.href=url;anchor.textContent=url;row.style.display='flex';
+  }else{
+    row.style.display='none';
+  }
 }
 
 function sourceClass(label){
@@ -540,6 +566,7 @@ async function doSign(){
   const fd=new FormData();
   if(multi){files.forEach(f=>fd.append('images',f));}else{fd.append('image',files[0]);}
   fd.append('source_type',document.getElementById('signSource').value);
+  fd.append('stamp_qr',document.getElementById('signQr').checked?'1':'0');
   try{
     const r=await fetch(multi?'/sign-batch':'/sign',{method:'POST',body:fd});
     const d=await r.json();
@@ -557,11 +584,13 @@ async function doSign(){
       ph.style.display='none';info.style.display='flex';
       document.getElementById('si-schema').textContent='chain-of-trust/v2';
       document.getElementById('si-ts').textContent=new Date(d.timestamp).toLocaleString();
-      document.getElementById('si-author').textContent=d.author||'chain-of-trust';
+      document.getElementById('si-signer').textContent=signerText(d.signer);
       setSource(document.getElementById('si-source'),d.source_type);
       document.getElementById('si-exif').textContent=exifText(d.exif);
+      document.getElementById('si-qr').textContent=d.qr_stamped?'Stamped in the bottom-right corner':'Not stamped';
       document.getElementById('si-hash').textContent=d.pixel_hash;
       document.getElementById('si-ledger').textContent=d.ledger;
+      setRecord(document.getElementById('si-record-row'),document.getElementById('si-record'),d.record_url);
       fillList(document.getElementById('si-notes-row'),document.getElementById('si-notes'),
         ((d.exif&&d.exif.flags)||[]).concat(d.warnings||[]));
       setStatus(status,'success','Manifest embedded \u2014 downloading signed image (kept in gallery for '+Math.max(1,Math.round(d.expires_in/60))+' min)...');
@@ -580,11 +609,12 @@ async function doSign(){
 function renderVerify(d,status,elements){
   elements.info.style.display='flex';
   document.getElementById('vi-status').textContent=STATUS_LABELS[d.status]||d.status;
+  document.getElementById('vi-signer').textContent=signerText(d.signer);
   setSource(document.getElementById('vi-source'),d.source_type);
   document.getElementById('vi-exif').textContent=d.exif?exifText(d.exif):'\u2014';
   document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'\u2014';
-  document.getElementById('vi-author').textContent=d.author||'\u2014';
   document.getElementById('vi-hash').textContent=d.pixel_hash||'\u2014';
+  setRecord(document.getElementById('vi-record-row'),document.getElementById('vi-record'),d.record_url);
   const tamperRow=document.getElementById('vi-tamper-row');
   const tilesRow=document.getElementById('vi-tiles-row');
   tamperRow.style.display='none';tilesRow.style.display='none';
@@ -694,7 +724,14 @@ function galRow(item){
   dl.className='mini-btn';dl.textContent='Download';dl.href=item.download_url;dl.download=item.filename;
   const vf=galButton('Verify');
   const rm=galButton('Remove');
-  actions.appendChild(dl);actions.appendChild(vf);actions.appendChild(rm);
+  actions.appendChild(dl);
+  if(item.record_url){
+    const rec=document.createElement('a');
+    rec.className='mini-btn';rec.textContent='Record';rec.href=item.record_url;
+    rec.target='_blank';rec.rel='noopener';
+    actions.appendChild(rec);
+  }
+  actions.appendChild(vf);actions.appendChild(rm);
 
   const result=document.createElement('div');result.className='gal-result';
 
@@ -720,6 +757,8 @@ async function loadGallery(){
     empty.style.display='block';
   }
 }
+
+if(location.hash==='#verify')goTo('p3b');
 </script>
 </body>
 </html>"""
@@ -739,6 +778,10 @@ def web_limited(cost=1):
     if info["allowed"]:
         return None
     return ratelimit.deny(info)
+
+
+def stamp_requested():
+    return request.form.get("stamp_qr", "0").strip().lower() in TRUE_VALUES
 
 
 def owned_row(item_id):
@@ -765,6 +808,7 @@ def gallery_item(row):
         "expires_at": row["expires_at"],
         "remaining": max(int(row["expires_at"] - time.time()), 0),
         "download_url": f"/download/{row['filename']}",
+        "record_url": f"/r/{row['manifest_id']}" if row["manifest_id"] else "",
     }
 
 
@@ -780,6 +824,17 @@ def too_large(_):
 @app.get("/")
 def index():
     return Response(HTML, mimetype="text/html")
+
+
+@app.get("/r/<manifest_id>")
+def record(manifest_id):
+    denied = web_limited(1)
+    if denied:
+        return denied
+    view = service.record_view(manifest_id)
+    if view is None:
+        return Response(record_page.render_missing(), status=404, mimetype="text/html")
+    return Response(record_page.render_record(view), mimetype="text/html")
 
 
 @app.post("/sign")
@@ -798,7 +853,14 @@ def sign():
         return jsonify({"error": str(exc)}), 400
 
     try:
-        payload = service.sign_upload(f, source_type, "session", gallery_owner())
+        payload = service.sign_upload(
+            f,
+            source_type,
+            "session",
+            gallery_owner(),
+            stamp_qr=stamp_requested(),
+            base_url=service.public_base(),
+        )
     except ImageError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception:
@@ -827,7 +889,14 @@ def sign_batch():
         return jsonify({"error": str(exc)}), 400
 
     try:
-        outcome = service.sign_batch(files, source_type, "session", gallery_owner())
+        outcome = service.sign_batch(
+            files,
+            source_type,
+            "session",
+            gallery_owner(),
+            stamp_qr=stamp_requested(),
+            base_url=service.public_base(),
+        )
     except Exception:
         log.exception("batch failed")
         return jsonify({"error": "The batch could not be completed because of a server error."}), 500
