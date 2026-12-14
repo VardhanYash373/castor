@@ -12,6 +12,11 @@ def _int(name, default):
         return int(default)
 
 
+SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "")
+INSECURE_SECRETS = {"", "dev-secret", "change-me-in-production", "changeme", "secret"}
+MIN_SECRET_LENGTH = 16
+ALLOW_INSECURE_SECRET = os.getenv("CASTOR_ALLOW_INSECURE_SECRET", "0") == "1"
+
 KEYS_DIR = os.path.abspath(os.getenv("CASTOR_KEYS_DIR", "keys"))
 PRIVATE_KEY = os.path.join(KEYS_DIR, "private.pem")
 PUBLIC_KEY = os.path.join(KEYS_DIR, "public.pem")
@@ -40,5 +45,10 @@ MAX_SIGNERS_PER_KEY = _int("CASTOR_MAX_SIGNERS_PER_KEY", 20)
 WEB_RATE_LIMIT = _int("CASTOR_WEB_RATE_LIMIT", 30)
 API_DEFAULT_RATE_LIMIT = _int("CASTOR_API_RATE_LIMIT", 60)
 RATE_WINDOW = _int("CASTOR_RATE_WINDOW", 60)
+
+LEDGER_ANCHOR = os.getenv("CASTOR_LEDGER_ANCHOR", "1") == "1"
+LEDGER_TIMEOUT = _int("CASTOR_LEDGER_TIMEOUT", 3)
+
+ALLOW_LEGACY_SIGNATURES = os.getenv("CASTOR_ALLOW_LEGACY_SIGNATURES", "1") == "1"
 
 TRUST_PROXY = os.getenv("CASTOR_TRUST_PROXY", "0") == "1"

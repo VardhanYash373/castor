@@ -15,7 +15,7 @@ from src.crypto.keygen import (
 )
 from src.crypto.sign import sign_image
 from src.crypto.verify import verify_image, VerifyResult
-from src.manifest.builder import build_manifest
+from src.manifest.builder import manifest_from_signed
 from src.manifest.qr import stamp_qr
 from src.pipeline import sign_and_embed, verify_signed_image
 from src.web.app import app
@@ -93,15 +93,7 @@ def test_resolver_accepts_registered_key(tmp_path, key_pair, other_pair):
     src = tmp_path / "a.png"
     Image.new("RGB", (64, 64), (1, 2, 3)).save(str(src), "PNG")
     signed = sign_image(str(src), other_pair[0])
-    manifest = build_manifest(
-        pixel_hash=signed["pixel_hash"],
-        signature=signed["signature"],
-        image_path="a.png",
-        source_type=signed["source_type"],
-        tiles=signed["tiles"],
-        key_fingerprint=signed["key_fingerprint"],
-        exif={"score": signed["exif_score"], "grade": None, "flags": []},
-    )
+    manifest = manifest_from_signed(signed, "a.png")
     assert verify_image(str(src), manifest, key_pair[1])["status"] == VerifyResult.KEY_MISMATCH
 
     def resolver(fingerprint):

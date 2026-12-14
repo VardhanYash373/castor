@@ -1,17 +1,20 @@
 import os
 import json
+import uuid
 import base64
 import hashlib
+from datetime import datetime, timezone
 
 from PIL import Image
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from src.manifest.builder import DigitalSourceType
+from src.manifest.builder import DigitalSourceType, SCHEMA
 from .formats import normalise_image
 from .keygen import load_private_key, public_key_fingerprint
 
 GRID = 3
+PAYLOAD_VERSION = 2
 
 
 def pixel_hash_of(img: Image.Image) -> str:
@@ -45,7 +48,7 @@ def hash_pixels(image_path: str) -> str:
     return pixel_hash_of(normalise_image(image_path))
 
 
-def build_payload(
+def build_payload_v1(
     pixel_hash: str,
     tiles: list,
     source_type: str,
@@ -62,11 +65,44 @@ def build_payload(
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
 
 
+def build_payload_v2(
+    pixel_hash: str,
+    tiles: list,
+    source_type: str,
+    key_fingerprint: str,
+    exif_score,
+    manifest_id: str,
+    timestamp: str,
+    author: str,
+    schema: str = SCHEMA,
+) -> bytes:
+    payload = {
+        "payloadVersion": PAYLOAD_VERSION,
+        "schema": schema,
+        "id": manifest_id,
+        "timestamp": timestamp,
+        "author": author,
+        "pixelHash": pixel_hash,
+        "tiles": tiles,
+        "sourceType": source_type,
+        "keyFingerprint": key_fingerprint,
+        "exifScore": exif_score,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+
+
+def payload_digest(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
 def sign_image(
     image_path: str,
     private_key_path: str,
     source_type: str = DigitalSourceType.CAMERA_CAPTURE,
     exif_score=None,
+    manifest_id: str = None,
+    timestamp: str = None,
+    author: str = "chain-of-trust",
 ) -> dict:
     with Image.open(image_path) as img:
         fmt = img.format
@@ -76,7 +112,19 @@ def sign_image(
     private_key = load_private_key(private_key_path)
     fingerprint = public_key_fingerprint(private_key.public_key())
 
-    payload = build_payload(pixel_hash, tiles, source_type, fingerprint, exif_score)
+    manifest_id = manifest_id or str(uuid.uuid4())
+    timestamp = timestamp or datetime.now(timezone.utc).isoformat()
+
+    payload = build_payload_v2(
+        pixel_hash,
+        tiles,
+        source_type,
+        fingerprint,
+        exif_score,
+        manifest_id,
+        timestamp,
+        author,
+    )
     signature = base64.b64encode(
         private_key.sign(payload, ec.ECDSA(hashes.SHA256()))
     ).decode()
@@ -94,6 +142,11 @@ def sign_image(
         "key_fingerprint": fingerprint,
         "source_type": source_type,
         "exif_score": exif_score,
+        "manifest_id": manifest_id,
+        "timestamp": timestamp,
+        "author": author,
+        "payload_version": PAYLOAD_VERSION,
+        "payload_digest": payload_digest(payload),
     }
 
 
@@ -106,3 +159,4 @@ if __name__ == "__main__":
 
     result = sign_image(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
     print(result)
+

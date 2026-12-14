@@ -12,6 +12,7 @@ from werkzeug.utils import secure_filename
 
 from src import config, db, registry
 from src.crypto.formats import ImageError
+from src.ledger import client as ledger_client
 from src.manifest.builder import source_type_label
 from src.pipeline import sign_and_embed, verify_signed_image
 
@@ -63,6 +64,47 @@ def ledger_label(manifest):
     return "Not anchored"
 
 
+def ledger_check(manifest, details):
+    ledger = manifest.get("ledger")
+    if not isinstance(ledger, dict):
+        ledger = {}
+    if not ledger.get("anchored"):
+        return {"anchored": False, "confirmed": None, "label": "Not anchored"}
+
+    provider = str(ledger.get("provider") or "ledger")[:40]
+    digest = details.get("payload_digest")
+
+    if not digest or details.get("payload_version") != 2:
+        return {
+            "anchored": True,
+            "confirmed": None,
+            "label": f"{provider} \u00b7 anchored, not independently confirmed",
+        }
+
+    try:
+        found = ledger_client.lookup(digest, timeout=config.LEDGER_TIMEOUT)
+    except Exception:
+        return {
+            "anchored": True,
+            "confirmed": None,
+            "label": f"{provider} \u00b7 ledger unreachable, not confirmed",
+        }
+
+    if found.get("status") == "found":
+        stamp = str((found.get("record") or {}).get("timestamp", ""))
+        return {
+            "anchored": True,
+            "confirmed": True,
+            "label": f"{provider} \u00b7 confirmed {stamp}".strip(),
+        }
+
+    return {
+        "anchored": True,
+        "confirmed": False,
+        "label": f"{provider} \u00b7 not found on the ledger",
+    }
+
+
 def sign_payload(result, row, signer, base):
     manifest = result["manifest"]
     return {
@@ -78,6 +120,7 @@ def sign_payload(result, row, signer, base):
         "exif": manifest["exif"],
         "warnings": result["warnings"],
         "ledger": ledger_label(manifest),
+        "anchored": manifest["ledger"]["anchored"],
         "qr_stamped": result["qr_stamped"],
         "record_url": record_url(manifest["id"], base),
         "expires_at": row["expires_at"],
@@ -99,6 +142,7 @@ def verify_payload(result):
         "exif": manifest.get("exif"),
         "warnings": list(result.get("warnings", [])),
         "signer": None,
+        "ledger": None,
     }
 
     if status in ("VALID", "TAMPERED"):
@@ -112,6 +156,7 @@ def verify_payload(result):
         manifest_id = manifest.get("id")
         if isinstance(manifest_id, str) and MANIFEST_ID.match(manifest_id) and db.get_record(manifest_id):
             payload["record_url"] = record_url(manifest_id)
+        payload["ledger"] = ledger_check(manifest, result.get("details") or {})
 
     if status == "TAMPERED":
         details = result.get("details", {})
@@ -169,6 +214,7 @@ def sign_upload(
             output_dir=config.SIGNED_FOLDER,
             author=author,
             qr_base_url=base if stamp_qr else None,
+            anchor=config.LEDGER_ANCHOR,
         )
     finally:
         _remove(upload_path)
@@ -285,6 +331,7 @@ def sign_batch(
                     "manifest_id": payload["manifest_id"],
                     "record_url": payload["record_url"],
                     "qr_stamped": payload["qr_stamped"],
+                    "anchored": payload["anchored"],
                     "warnings": payload["warnings"],
                 })
             for item in results:
@@ -323,6 +370,7 @@ def verify_upload(file_storage):
             config.PUBLIC_KEY,
             original_name=original_name,
             key_resolver=registry.resolve_key,
+            allow_legacy=config.ALLOW_LEGACY_SIGNATURES,
         )
     finally:
         _remove(upload_path)
@@ -338,6 +386,7 @@ def verify_stored(row):
         config.PUBLIC_KEY,
         original_name=row["filename"],
         key_resolver=registry.resolve_key,
+        allow_legacy=config.ALLOW_LEGACY_SIGNATURES,
     )
     return verify_payload(result)
 

@@ -1,6 +1,7 @@
 import os
 import time
 import uuid
+import secrets
 import logging
 from datetime import timedelta
 
@@ -17,8 +18,27 @@ log = logging.getLogger("castor.web")
 
 TRUE_VALUES = {"1", "true", "yes", "on"}
 
+
+def resolve_secret(dev_server):
+    secret = config.SECRET_KEY
+    weak = secret in config.INSECURE_SECRETS or len(secret) < config.MIN_SECRET_LENGTH
+    if not weak:
+        return secret
+    if config.ALLOW_INSECURE_SECRET:
+        log.warning("FLASK_SECRET_KEY is missing or weak. Gallery sessions can be forged.")
+        return secret or "dev-secret"
+    if dev_server:
+        print("[castor] FLASK_SECRET_KEY is not set. Using a temporary secret; gallery sessions reset on restart.")
+        return secrets.token_hex(32)
+    raise RuntimeError(
+        "FLASK_SECRET_KEY is missing or too weak. Set it to a random value of at least "
+        f"{config.MIN_SECRET_LENGTH} characters, for example: openssl rand -hex 32. "
+        "For throwaway local use only, set CASTOR_ALLOW_INSECURE_SECRET=1."
+    )
+
+
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret")
+app.secret_key = resolve_secret(__name__ == "__main__")
 app.config["MAX_CONTENT_LENGTH"] = config.MAX_REQUEST_BYTES
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=max(config.FILE_TTL, 3600))
@@ -378,6 +398,7 @@ body{background:var(--bg);font-family:var(--font-body);overflow:hidden;height:10
         <div class="info-row"><div class="info-label">Source Type</div><div class="info-value"><span class="src-badge" id="vi-source">&mdash;</span></div></div>
         <div class="info-row"><div class="info-label">EXIF Authenticity</div><div class="info-value" id="vi-exif">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Signed At</div><div class="info-value" id="vi-ts">&mdash;</div></div>
+        <div class="info-row" id="vi-ledger-row" style="display:none"><div class="info-label">Ledger</div><div class="info-value" id="vi-ledger">&mdash;</div></div>
         <div class="info-row"><div class="info-label">Pixel Hash</div><div class="info-value mono" id="vi-hash">&mdash;</div></div>
         <div class="info-row" id="vi-tamper-row" style="display:none">
           <div class="info-label">Expected Hash</div><div class="info-value mono" id="vi-stored">&mdash;</div>
@@ -614,6 +635,13 @@ function renderVerify(d,status,elements){
   document.getElementById('vi-exif').textContent=d.exif?exifText(d.exif):'\u2014';
   document.getElementById('vi-ts').textContent=d.timestamp?new Date(d.timestamp).toLocaleString():'\u2014';
   document.getElementById('vi-hash').textContent=d.pixel_hash||'\u2014';
+  const ledgerRow=document.getElementById('vi-ledger-row');
+  if(d.ledger&&d.ledger.label){
+    document.getElementById('vi-ledger').textContent=d.ledger.label;
+    ledgerRow.style.display='flex';
+  }else{
+    ledgerRow.style.display='none';
+  }
   setRecord(document.getElementById('vi-record-row'),document.getElementById('vi-record'),d.record_url);
   const tamperRow=document.getElementById('vi-tamper-row');
   const tilesRow=document.getElementById('vi-tiles-row');
