@@ -99,6 +99,33 @@ On signing, Castor anchors the SHA-256 digest of the signed payload to the ledge
 
 ---
 
+## Screenshots
+
+### Landing
+![Castor landing page](docs/screenshots/01-landing.png)
+
+### Action Menu
+Hexagon honeycomb with Sign, Verify and Gallery. On phones the cluster stacks, and on landscape and desktop it switches to a zigzag layout.
+
+![Action menu with Sign, Verify and Gallery hexagons](docs/screenshots/02-action-menu.png)
+
+### Sign Image
+Pick a source type, optionally stamp a QR code, and sign one image or a batch.
+
+![Sign image page](docs/screenshots/03-sign.png)
+
+### Verify Image
+Upload a signed image to check its pixels, signature, signer and ledger status.
+
+![Verify image page](docs/screenshots/04-verify.png)
+
+### Gallery
+Session-scoped list of recently signed images with Download, Record, Verify and Remove.
+
+![Gallery page with a signed image](docs/screenshots/05-gallery.png)
+
+---
+
 ## Quick Start (Local)
 
 ```bash
