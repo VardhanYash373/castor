@@ -7,12 +7,16 @@ services:
       - ./keys:/app/keys
       - ./data:/app/data
     environment:
-      - FLASK_SECRET_KEY=${FLASK_SECRET_KEY:-change-me-in-production}
+      - FLASK_SECRET_KEY=${FLASK_SECRET_KEY:?Set FLASK_SECRET_KEY in .env, for example with: openssl rand -hex 32}
       - LEDGER_MODE=${LEDGER_MODE:-mock}
       - MOCK_LEDGER_URL=http://ledger:5001
+      - CASTOR_LEDGER_ANCHOR=${CASTOR_LEDGER_ANCHOR:-1}
+      - CASTOR_ALLOW_LEGACY_SIGNATURES=${CASTOR_ALLOW_LEGACY_SIGNATURES:-1}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
       - CASTOR_DATA_DIR=/app/data
       - CASTOR_SIGNED_DIR=/app/data/signed
       - CASTOR_FILE_TTL=${CASTOR_FILE_TTL:-3600}
+      - CASTOR_RECORD_DAYS=${CASTOR_RECORD_DAYS:-365}
       - CASTOR_WEB_RATE_LIMIT=${CASTOR_WEB_RATE_LIMIT:-30}
       - CASTOR_API_RATE_LIMIT=${CASTOR_API_RATE_LIMIT:-60}
       - CASTOR_TRUST_PROXY=${CASTOR_TRUST_PROXY:-0}

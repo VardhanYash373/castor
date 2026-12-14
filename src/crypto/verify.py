@@ -5,10 +5,23 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.exceptions import InvalidSignature
 
+from src.manifest.builder import SCHEMA
 from .keygen import load_public_key, public_key_fingerprint
-from .sign import analyse_pixels, build_payload, GRID
+from .sign import (
+    analyse_pixels,
+    build_payload_v1,
+    build_payload_v2,
+    payload_digest,
+    GRID,
+    PAYLOAD_VERSION,
+)
 
-SCHEMA = "chain-of-trust/v2"
+SUPPORTED_VERSIONS = (1, PAYLOAD_VERSION)
+
+LEGACY_WARNING = (
+    "This image uses an older signature format that does not protect its timestamp, ID or author. "
+    "Only the pixels, source type and EXIF score are covered."
+)
 
 
 class VerifyResult:
@@ -25,6 +38,7 @@ def verify_image(
     manifest: dict,
     public_key_path: str,
     key_resolver=None,
+    allow_legacy: bool = True,
 ) -> dict:
     try:
         if manifest["schema"] != SCHEMA:
@@ -34,11 +48,25 @@ def verify_image(
         source_type = manifest["image"]["digitalSourceType"]
         signature = manifest["signature"]["value"]
         stored_fingerprint = manifest["signature"]["keyFingerprint"]
+        version = manifest["signature"].get("payloadVersion") or 1
         exif_score = (manifest.get("exif") or {}).get("score")
-    except (KeyError, TypeError):
+        if version not in SUPPORTED_VERSIONS:
+            raise KeyError("payloadVersion")
+        if version == PAYLOAD_VERSION:
+            manifest_id = manifest["id"]
+            timestamp = manifest["timestamp"]
+            author = manifest["author"]
+    except (KeyError, TypeError, AttributeError):
         return {
             "status": VerifyResult.MANIFEST_CORRUPT,
             "message": "The manifest is incomplete or uses an unsupported schema version.",
+            "details": {},
+        }
+
+    if version == 1 and not allow_legacy:
+        return {
+            "status": VerifyResult.MANIFEST_CORRUPT,
+            "message": "This image uses an older signature format that this server no longer accepts.",
             "details": {},
         }
 
@@ -60,9 +88,21 @@ def verify_image(
             },
         }
 
-    payload = build_payload(
-        stored_hash, stored_tiles, source_type, stored_fingerprint, exif_score
-    )
+    if version == PAYLOAD_VERSION:
+        payload = build_payload_v2(
+            stored_hash,
+            stored_tiles,
+            source_type,
+            stored_fingerprint,
+            exif_score,
+            manifest_id,
+            timestamp,
+            author,
+        )
+    else:
+        payload = build_payload_v1(
+            stored_hash, stored_tiles, source_type, stored_fingerprint, exif_score
+        )
 
     try:
         signing_key.verify(
@@ -70,13 +110,14 @@ def verify_image(
             payload,
             ec.ECDSA(hashes.SHA256()),
         )
-    except (InvalidSignature, ValueError):
+    except (InvalidSignature, ValueError, TypeError):
         return {
             "status": VerifyResult.INVALID_SIGNATURE,
             "message": "The signature is invalid. The manifest was altered or forged.",
             "details": {"stored_hash": stored_hash},
         }
 
+    digest = payload_digest(payload)
     current_hash, current_tiles = analyse_pixels(image_path)
 
     if current_hash != stored_hash:
@@ -93,13 +134,19 @@ def verify_image(
                 "current_hash": current_hash,
                 "changed_tiles": changed,
                 "grid": GRID,
+                "payload_version": version,
+                "payload_digest": digest,
             },
         }
 
     return {
         "status": VerifyResult.VALID,
         "message": "Image is authentic. Pixels and signature both verified.",
-        "details": {"pixel_hash": stored_hash},
+        "details": {
+            "pixel_hash": stored_hash,
+            "payload_version": version,
+            "payload_digest": digest,
+        },
     }
 
 

@@ -2,6 +2,8 @@ import json
 import uuid
 from datetime import datetime, timezone
 
+SCHEMA = "chain-of-trust/v2"
+
 
 class DigitalSourceType:
     CAMERA_CAPTURE = "http://cv.iptc.org/newscodes/digitalsourcetype/cameraCapture"
@@ -47,11 +49,13 @@ def build_manifest(
     exif: dict = None,
     manifest_id: str = None,
     qr: dict = None,
+    timestamp: str = None,
+    payload_version: int = None,
 ) -> dict:
     return {
-        "schema": "chain-of-trust/v2",
+        "schema": SCHEMA,
         "id": manifest_id or str(uuid.uuid4()),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
         "author": author,
         "image": {
             "path": image_path,
@@ -68,14 +72,33 @@ def build_manifest(
         "signature": {
             "algorithm": "ecdsa-p256",
             "keyFingerprint": key_fingerprint,
+            "payloadVersion": payload_version,
             "value": signature,
         },
         "ledger": {
             "anchored": False,
             "txHash": None,
             "provider": None,
+            "anchoredAt": None,
         },
     }
+
+
+def manifest_from_signed(signed: dict, image_path: str, exif: dict = None, qr: dict = None) -> dict:
+    return build_manifest(
+        pixel_hash=signed["pixel_hash"],
+        signature=signed["signature"],
+        image_path=image_path,
+        source_type=signed["source_type"],
+        author=signed["author"],
+        tiles=signed["tiles"],
+        key_fingerprint=signed["key_fingerprint"],
+        exif=exif or {"score": signed["exif_score"], "grade": None, "flags": []},
+        manifest_id=signed["manifest_id"],
+        qr=qr,
+        timestamp=signed["timestamp"],
+        payload_version=signed["payload_version"],
+    )
 
 
 def manifest_to_json(manifest: dict) -> str:
@@ -86,11 +109,13 @@ def manifest_from_json(raw: str) -> dict:
     return json.loads(raw)
 
 
-def update_ledger_info(manifest: dict, tx_hash: str, provider: str) -> dict:
+def update_ledger_info(manifest: dict, tx_hash: str, provider: str, anchored_at: str = None) -> dict:
     updated = dict(manifest)
     updated["ledger"] = {
         "anchored": True,
         "txHash": tx_hash,
         "provider": provider,
+        "anchoredAt": anchored_at,
     }
     return updated
+

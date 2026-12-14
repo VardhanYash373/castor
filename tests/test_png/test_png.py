@@ -5,7 +5,7 @@ from src.crypto.keygen import generate_key_pair
 from src.crypto.formats import ImageError, inspect_image, normalise_image
 from src.crypto.sign import sign_image, GRID
 from src.crypto.verify import verify_image, VerifyResult, SCHEMA
-
+from src.manifest.builder import manifest_from_signed
 
 @pytest.fixture(scope="module")
 def key_pair(tmp_path_factory):
@@ -27,13 +27,7 @@ def rgba_png(tmp_path):
 
 
 def manifest_for(signed):
-    return {
-        "schema": SCHEMA,
-        "image": {"digitalSourceType": signed["source_type"]},
-        "integrity": {"pixelHash": signed["pixel_hash"], "tiles": signed["tiles"]},
-        "signature": {"value": signed["signature"], "keyFingerprint": signed["key_fingerprint"]},
-        "exif": {"score": signed["exif_score"]},
-    }
+    return manifest_from_signed(signed, "test.png")
 
 
 def test_normalise_rgb_png_unchanged(rgb_png):

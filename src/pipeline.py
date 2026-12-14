@@ -1,12 +1,21 @@
 import os
 import uuid
+import logging
 import tempfile
 import subprocess
+from datetime import datetime, timezone
 
+from src import config
 from src.crypto.formats import NATIVE_FORMATS, inspect_image, output_extension, write_png
 from src.crypto.sign import sign_image
-from src.crypto.verify import verify_image, VerifyResult
-from src.manifest.builder import build_manifest, DigitalSourceType, source_type_from_key
+from src.crypto.verify import verify_image, VerifyResult, LEGACY_WARNING
+from src.ledger import client as ledger_client
+from src.manifest.builder import (
+    DigitalSourceType,
+    manifest_from_signed,
+    source_type_from_key,
+    update_ledger_info,
+)
 from src.manifest.embed import (
     embed_manifest,
     read_manifest,
@@ -16,7 +25,17 @@ from src.manifest.embed import (
 from src.manifest.exif_score import score_exif
 from src.manifest.qr import prepare_canvas, stamp_qr
 
+log = logging.getLogger("castor.pipeline")
+
 QR_TOO_SMALL = "The image is too small for a QR code (shortest side under 240 px), so none was stamped."
+RESIGN_WARNING = (
+    "This image already carried a Castor signature. It was replaced by a new one with a new ID and timestamp."
+)
+RESIGN_CORRUPT_WARNING = "This image carried a damaged Castor manifest, which was replaced."
+LEDGER_DOWN = "The ledger could not be reached, so the signature was not anchored."
+LEDGER_UNSUPPORTED = (
+    "Ledger anchoring is not available for the configured ledger mode, so the signature was not anchored."
+)
 
 
 def conversion_warnings(info: dict) -> list:
@@ -29,6 +48,39 @@ def conversion_warnings(info: dict) -> list:
             f"{info['format']} cannot carry embedded metadata, so the output was saved as a lossless PNG."
         ]
     return []
+
+
+def existing_signature_warning(image_path: str):
+    try:
+        existing = read_manifest(image_path)
+    except ManifestNotFound:
+        return None
+    except ManifestCorrupt:
+        return RESIGN_CORRUPT_WARNING
+    except (RuntimeError, OSError):
+        return None
+    schema = existing.get("schema")
+    if isinstance(schema, str) and schema.startswith("chain-of-trust/"):
+        return RESIGN_WARNING
+    return None
+
+
+def anchor_manifest(manifest: dict, digest: str):
+    try:
+        data = ledger_client.anchor(digest, timeout=config.LEDGER_TIMEOUT)
+        record = data["record"]
+        updated = update_ledger_info(
+            manifest,
+            record["hash"],
+            record["provider"],
+            anchored_at=record["timestamp"],
+        )
+        return updated, None
+    except NotImplementedError:
+        return manifest, LEDGER_UNSUPPORTED
+    except Exception as exc:
+        log.warning("ledger anchoring failed: %s", exc)
+        return manifest, LEDGER_DOWN
 
 
 def _temp_path(suffix: str, temp_paths: list) -> str:
@@ -102,6 +154,7 @@ def sign_and_embed(
     original_name: str = None,
     output_dir: str = None,
     qr_base_url: str = None,
+    anchor: bool = False,
 ) -> dict:
     image_path = os.path.abspath(image_path)
     private_key_path = os.path.abspath(private_key_path)
@@ -119,30 +172,38 @@ def sign_and_embed(
         )
 
     exif = score_exif(image_path)
+    resign_warning = existing_signature_warning(image_path)
 
     manifest_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc).isoformat()
     qr_url = f"{qr_base_url.rstrip('/')}/r/{manifest_id}" if qr_base_url else None
 
     temp_paths = []
+    ledger_warning = None
     try:
         work_path, stamped, qr_warning = _prepare_work_file(
             image_path, info, qr_url, temp_paths
         )
 
-        signed = sign_image(work_path, private_key_path, source_type, exif["score"])
-
-        manifest = build_manifest(
-            pixel_hash=signed["pixel_hash"],
-            signature=signed["signature"],
-            image_path=display_name,
-            source_type=source_type,
-            author=author,
-            tiles=signed["tiles"],
-            key_fingerprint=signed["key_fingerprint"],
-            exif={"score": exif["score"], "grade": exif["grade"], "flags": exif["flags"]},
+        signed = sign_image(
+            work_path,
+            private_key_path,
+            source_type,
+            exif["score"],
             manifest_id=manifest_id,
+            timestamp=timestamp,
+            author=author,
+        )
+
+        manifest = manifest_from_signed(
+            signed,
+            display_name,
+            exif={"score": exif["score"], "grade": exif["grade"], "flags": exif["flags"]},
             qr={"stamped": stamped, "url": qr_url if stamped else None},
         )
+
+        if anchor:
+            manifest, ledger_warning = anchor_manifest(manifest, signed["payload_digest"])
 
         out = embed_manifest(work_path, manifest, output_path=output_path)
     finally:
@@ -151,8 +212,9 @@ def sign_and_embed(
                 os.remove(path)
 
     warnings = info["warnings"] + conversion_warnings(info)
-    if qr_warning:
-        warnings.append(qr_warning)
+    for extra in (resign_warning, qr_warning, ledger_warning):
+        if extra:
+            warnings.append(extra)
 
     print(f"[pipeline] Done. Signed image -> {out}")
     return {
@@ -161,6 +223,7 @@ def sign_and_embed(
         "warnings": warnings,
         "source_format": info["format"],
         "qr_stamped": stamped,
+        "anchored": manifest["ledger"]["anchored"],
     }
 
 
@@ -169,6 +232,7 @@ def verify_signed_image(
     public_key_path: str,
     original_name: str = None,
     key_resolver=None,
+    allow_legacy: bool = True,
 ) -> dict:
     image_path = os.path.abspath(image_path)
     public_key_path = os.path.abspath(public_key_path)
@@ -197,9 +261,17 @@ def verify_signed_image(
             "warnings": info["warnings"],
         }
 
-    result = verify_image(image_path, manifest, public_key_path, key_resolver)
+    result = verify_image(image_path, manifest, public_key_path, key_resolver, allow_legacy)
+
+    warnings = list(info["warnings"])
+    if (
+        result["status"] in (VerifyResult.VALID, VerifyResult.TAMPERED)
+        and result["details"].get("payload_version") == 1
+    ):
+        warnings.append(LEGACY_WARNING)
+
     result["manifest"] = manifest
-    result["warnings"] = info["warnings"]
+    result["warnings"] = warnings
     print(f"[pipeline] Result: {result['status']} - {result['message']}")
     return result
 

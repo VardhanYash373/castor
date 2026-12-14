@@ -12,7 +12,7 @@ from src.crypto.keygen import (
 )
 from src.crypto.sign import hash_pixels, sign_image
 from src.crypto.verify import verify_image, VerifyResult
-from src.manifest.builder import build_manifest
+from src.manifest.builder import manifest_from_signed
 
 
 @pytest.fixture(scope="module")
@@ -44,15 +44,7 @@ def tampered_jpeg(tmp_path):
 
 def make_manifest(image_path, private_path):
     signed = sign_image(image_path, private_path)
-    return build_manifest(
-        pixel_hash=signed["pixel_hash"],
-        signature=signed["signature"],
-        image_path="sample.jpg",
-        source_type=signed["source_type"],
-        tiles=signed["tiles"],
-        key_fingerprint=signed["key_fingerprint"],
-        exif={"score": signed["exif_score"], "grade": None, "flags": []},
-    )
+    return manifest_from_signed(signed, "sample.jpg")
 
 
 def test_generate_key_pair_creates_files(key_pair):
@@ -91,6 +83,10 @@ def test_sign_image_returns_expected_fields(sample_jpeg, key_pair):
     assert len(result["tiles"]) == 9
     assert len(result["signature"]) > 0
     assert len(result["key_fingerprint"]) == 64
+    assert len(result["manifest_id"]) == 36
+    assert result["timestamp"]
+    assert result["payload_version"] == 2
+    assert len(result["payload_digest"]) == 64
 
 
 def test_verify_valid_image(sample_jpeg, key_pair):
